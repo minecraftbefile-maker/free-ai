@@ -201,10 +201,10 @@ jobs:
               def close(self): pass
 
           class LlamaCppModel(BaseModel):
-              def __init__(self, model_path: str, n_ctx: int = 2048):
+              def __init__(self, model_path: str, n_ctx: int = 2048, chat_format: Optional[str] = None):
                   from llama_cpp import Llama
                   self.llm = Llama(
-                      model_path=model_path, n_ctx=n_ctx,
+                      model_path=model_path, n_ctx=n_ctx, chat_format=chat_format,
                       n_threads=physical_cores, n_threads_batch=physical_cores,
                       n_batch=256, n_gpu_layers=0, use_mlock=False, use_mmap=True, verbose=False,
                   )
@@ -223,11 +223,9 @@ jobs:
 
           class AirLLMModel(BaseModel):
               def __init__(self, repo_id: str, compression: Optional[str] = None):
-                  if not AIRLLM_AVAILABLE:
-                      raise RuntimeError("AirLLM is not installed.")
-                  
+                  if not AIRLLM_AVAILABLE: raise RuntimeError("AirLLM is not installed.")
                   if repo_id.endswith(".gguf") or "gguf" in repo_id.lower():
-                      raise ValueError("AirLLM cannot load GGUF models. Please provide a PyTorch model repo ID (e.g., 'Qwen/Qwen2.5-1.5B-Instruct').")
+                      raise ValueError("AirLLM cannot load GGUF models. Please provide a PyTorch model repo ID.")
                   if "http" in repo_id or ".git" in repo_id or "huggingface.co" in repo_id:
                       raise ValueError("Please provide the exact Repo ID (e.g., 'Qwen/Qwen2.5-1.5B-Instruct'), not a URL.")
                   if "/" not in repo_id:
@@ -300,7 +298,10 @@ jobs:
                           if not path.exists(): raise HTTPException(404, "Model file not found")
                           with inference_lock:
                               try:
-                                  self.models[model_identifier] = LlamaCppModel(str(path))
+                                  self.models[model_identifier] = LlamaCppModel(
+                                      str(path), 
+                                      chat_format=kw.get("chat_format") or None
+                                  )
                                   self.model_runtimes[model_identifier] = "llama-cpp"
                               except Exception:
                                   self.models.pop(model_identifier, None)
@@ -478,7 +479,7 @@ jobs:
                   "user": user, "loaded_models": loaded,
                   "available_gguf_models": gguf, "airllm_available": AIRLLM_AVAILABLE,
                   "base_url": str(request.base_url).rstrip("/"),
-                  "manager": manager, # <--- FIXED 500 ERROR HERE
+                  "manager": manager,
                   "has_pw": "password_hash" in cfg,
               })
 
@@ -525,7 +526,13 @@ jobs:
           async def api_load_model(request: Request, user: dict = Depends(require_api_user)):
               b = await request.json()
               try:
-                  await asyncio.to_thread(manager.load_model, b.get("model_name"), runtime=b.get("runtime", "llama-cpp"), compression=b.get("compression"))
+                  await asyncio.to_thread(
+                      manager.load_model, 
+                      b.get("model_name"), 
+                      runtime=b.get("runtime", "llama-cpp"), 
+                      compression=b.get("compression"),
+                      chat_format=b.get("chat_format")
+                  )
                   return {"status": "ok"}
               except HTTPException: raise
               except Exception as e:
@@ -593,7 +600,26 @@ jobs:
               model_name = body.pop("model", "auto")
               messages = body.pop("messages", [])
               stream = body.pop("stream", False)
-              if not isinstance(messages, list) or not messages: raise HTTPException(400, "messages must be a non-empty list")
+              reasoning_effort = body.pop("reasoning_effort", None)
+              
+              if not isinstance(messages, list) or not messages: 
+                  raise HTTPException(400, "messages must be a non-empty list")
+
+              # Handle OpenAI reasoning_effort by injecting instructions into the system prompt
+              if reasoning_effort:
+                  sys_msg_idx = next((i for i, m in enumerate(messages) if m.get("role") == "system"), -1)
+                  sys_prompt = messages[sys_msg_idx]["content"] if sys_msg_idx >= 0 else "You are a helpful assistant."
+                  
+                  if reasoning_effort == "none":
+                      sys_prompt += " Do not output any internal thinking process or use <think> tags. Answer directly and concisely."
+                  elif reasoning_effort in ["low", "medium", "high"]:
+                      sys_prompt += f" Think {reasoning_effort}ly before answering. Wrap your internal monologue in <think> and </think> tags."
+                  
+                  if sys_msg_idx >= 0:
+                      messages[sys_msg_idx]["content"] = sys_prompt
+                  else:
+                      messages.insert(0, {"role": "system", "content": sys_prompt})
+
               try:
                   if stream:
                       return StreamingResponse(manager.stream_async(model_name, messages, user["id"], request, **body), media_type="text/event-stream")
@@ -771,6 +797,7 @@ jobs:
                 <div class="row" style="margin-bottom:0.5rem;">
                   <div style="flex:1;"><label>Runtime</label><select id="runtimeSelect"><option value="llama-cpp" selected>llama-cpp (GGUF)</option>{% if airllm_available %}<option value="airllm">AirLLM (Hugging Face)</option>{% endif %}</select></div>
                   <div style="flex:1;" id="ggufSelector"><label>GGUF File</label><select id="ggufModelSelect">{% for m in available_gguf_models %}<option value="{{ m }}">{{ m }}</option>{% else %}<option value="">— none available —</option>{% endfor %}</select></div>
+                  <div style="flex:1;" id="chatFormatSelector"><label>Chat Format (optional)</label><input type="text" id="chatFormatInput" placeholder="e.g. chatml-function-calling" style="margin:0;"></div>
                   <div style="flex:1;display:none;" id="airllmSelector"><label>Hugging Face Repo ID (PyTorch only)</label><input type="text" id="airllmRepoInput" placeholder="Qwen/Qwen2.5-1.5B-Instruct" style="margin:0;"><p class="muted" style="font-size:0.75rem; margin-top:0.25rem;">Do NOT use GGUF or URLs.</p></div>
                 </div>
                 <div class="row" style="margin-bottom:1rem;display:none;" id="airllmOptions"><div style="flex:1;"><label>Compression</label><select id="compressionSelect"><option value="">None</option><option value="4bit">4-bit</option><option value="8bit">8-bit</option></select></div></div>
@@ -781,9 +808,9 @@ jobs:
             <div class="card"><h2>API Endpoint</h2><label>Base URL</label><div class="input-group"><input type="text" id="baseUrl" value="{{ base_url }}/v1" readonly><button class="btn-secondary" onclick="copyText(document.getElementById('baseUrl').value, this)">Copy</button></div><p class="muted" style="font-size:0.82rem;margin-top:-0.5rem;">Use with <code>Authorization: Bearer sk-…</code> from the API Keys page.</p></div>
           </div>
           <script>
-            const runtimeSelect = document.getElementById('runtimeSelect'); const ggufSelector = document.getElementById('ggufSelector'); const airllmSelector = document.getElementById('airllmSelector'); const airllmOptions = document.getElementById('airllmOptions');
-            runtimeSelect.addEventListener('change', () => { const isAir = runtimeSelect.value === 'airllm'; ggufSelector.style.display = isAir ? 'none' : 'block'; airllmSelector.style.display = isAir ? 'block' : 'none'; airllmOptions.style.display = isAir ? 'block' : 'none'; });
-            document.getElementById('loadModelForm').addEventListener('submit', async (e) => { e.preventDefault(); const runtime = runtimeSelect.value; const modelName = runtime === 'llama-cpp' ? document.getElementById('ggufModelSelect').value : document.getElementById('airllmRepoInput').value.trim(); if (!modelName) return toast('Please pick or enter a model', 'warning'); showLoading(`Loading ${modelName}…`); try { await api('/api/load-model', { method: 'POST', body: JSON.stringify({ model_name: modelName, runtime, compression: runtime === 'airllm' ? (document.getElementById('compressionSelect').value || undefined) : undefined }) }); toast('Model loaded', 'success'); setTimeout(() => location.reload(), 800); } catch (err) { hideLoading(); toast('Load failed: ' + err.message, 'error', 7000); } });
+            const runtimeSelect = document.getElementById('runtimeSelect'); const ggufSelector = document.getElementById('ggufSelector'); const chatFormatSelector = document.getElementById('chatFormatSelector'); const airllmSelector = document.getElementById('airllmSelector'); const airllmOptions = document.getElementById('airllmOptions');
+            runtimeSelect.addEventListener('change', () => { const isAir = runtimeSelect.value === 'airllm'; ggufSelector.style.display = isAir ? 'none' : 'block'; chatFormatSelector.style.display = isAir ? 'none' : 'block'; airllmSelector.style.display = isAir ? 'block' : 'none'; airllmOptions.style.display = isAir ? 'block' : 'none'; });
+            document.getElementById('loadModelForm').addEventListener('submit', async (e) => { e.preventDefault(); const runtime = runtimeSelect.value; const modelName = runtime === 'llama-cpp' ? document.getElementById('ggufModelSelect').value : document.getElementById('airllmRepoInput').value.trim(); if (!modelName) return toast('Please pick or enter a model', 'warning'); showLoading(`Loading ${modelName}…`); try { await api('/api/load-model', { method: 'POST', body: JSON.stringify({ model_name: modelName, runtime, chat_format: runtime === 'llama-cpp' ? document.getElementById('chatFormatInput').value.trim() || undefined : undefined, compression: runtime === 'airllm' ? (document.getElementById('compressionSelect').value || undefined) : undefined }) }); toast('Model loaded', 'success'); setTimeout(() => location.reload(), 800); } catch (err) { hideLoading(); toast('Load failed: ' + err.message, 'error', 7000); } });
             async function unloadModel(name) { if (!await confirmModal('Unload Model', `Unload "${name}"? Active requests will fail.`)) return; showLoading('Unloading…'); try { await api('/api/unload-model', { method: 'POST', body: JSON.stringify({ model_name: name }) }); toast('Unloaded', 'success'); setTimeout(() => location.reload(), 1200); } catch (err) { hideLoading(); toast('Unload failed: ' + err.message, 'error'); } }
           </script>
           {% endblock %}
@@ -796,19 +823,66 @@ jobs:
             <div class="header"><div class="logo">Ultimate AI Suite</div><div class="nav"><a href="/" class="nav-link">Dashboard</a><a href="/playground" class="nav-link active">Playground</a><a href="/keys" class="nav-link">API Keys</a><a href="/store" class="nav-link">Store</a><span class="muted" style="margin-left:0.5rem;">{{ user }}</span><a href="/logout" class="btn-ghost">Logout</a></div></div>
             <div class="card" style="display:flex;flex-direction:column;height:calc(100vh - 160px);min-height:520px;">
               <div class="row" style="margin-bottom:0.75rem;"><select id="modelSelect" style="margin:0;flex:1;">{% for m in loaded_models %}<option value="{{ m }}">{{ m }}</option>{% else %}<option value="">No models loaded</option>{% endfor %}</select><button class="btn-ghost" onclick="clearChat()">Clear</button></div>
-              <details style="margin-bottom:0.75rem;"><summary style="cursor:pointer;color:var(--text-muted);font-size:0.85rem;">⚙ Settings</summary><div style="margin-top:0.75rem;padding:0.9rem;background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm);"><label>System Prompt</label><textarea id="systemPrompt" rows="2" style="margin-bottom:0.75rem;">You are a helpful assistant.</textarea><div class="row"><div style="flex:1;"><label>Think Effort</label><select id="thinkEffort"><option value="none">None</option><option value="auto" selected>Auto</option><option value="high">High (deep)</option></select></div><div style="flex:1;"><label>Temperature</label><input type="number" id="tempInput" value="0.7" step="0.1" min="0" max="2" style="margin:0;"></div><div style="flex:1;"><label>Max Tokens</label><input type="number" id="maxTokensInput" value="1024" step="128" min="1" style="margin:0;"></div></div></div></details>
+              <details style="margin-bottom:0.75rem;">
+                <summary style="cursor:pointer;color:var(--text-muted);font-size:0.85rem;">⚙ Settings</summary>
+                <div style="margin-top:0.75rem;padding:0.9rem;background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm);">
+                  <label>System Prompt</label>
+                  <textarea id="systemPrompt" rows="2" style="margin-bottom:0.75rem;">You are a helpful assistant.</textarea>
+                  <label>Tools / Functions (JSON array, optional)</label>
+                  <textarea id="toolsInput" rows="3" style="margin-bottom:0.75rem;font-family:monospace;font-size:0.8rem;" placeholder='[{"type": "function", "function": {"name": "get_weather", "description": "Get weather", "parameters": {"type": "object", "properties": {"location": {"type": "string"}}, "required": ["location"]}}}]'></textarea>
+                  <div class="row">
+                    <div style="flex:1;"><label>Reasoning Effort</label><select id="reasoningEffort"><option value="">Default</option><option value="none">None</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></div>
+                    <div style="flex:1;"><label>Temperature</label><input type="number" id="tempInput" value="0.7" step="0.1" min="0" max="2" style="margin:0;"></div>
+                    <div style="flex:1;"><label>Max Tokens</label><input type="number" id="maxTokensInput" value="1024" step="128" min="1" style="margin:0;"></div>
+                  </div>
+                </div>
+              </details>
               <div id="chatBox" style="flex:1;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);padding:1rem;margin-bottom:0.75rem;background:var(--bg-elevated);"><div class="empty" id="emptyChat">Start a conversation.</div></div>
               <form id="chatForm" class="row"><input type="text" id="chatInput" placeholder="Type a message…" style="flex:1;margin:0;" required {% if not loaded_models %}disabled{% endif %}><button type="submit" id="sendBtn" {% if not loaded_models %}disabled{% endif %}>Send</button><button type="button" id="stopBtn" class="btn-danger" style="display:none;">Stop</button></form>
             </div>
           </div>
           <script>
-            const chatBox = document.getElementById('chatBox'); const chatForm = document.getElementById('chatForm'); const chatInput = document.getElementById('chatInput'); const modelSelect = document.getElementById('modelSelect'); const sysPromptInput = document.getElementById('systemPrompt'); const effortInput = document.getElementById('thinkEffort'); const tempInput = document.getElementById('tempInput'); const maxTokensInput = document.getElementById('maxTokensInput'); const sendBtn = document.getElementById('sendBtn'); const stopBtn = document.getElementById('stopBtn');
+            const chatBox = document.getElementById('chatBox'); const chatForm = document.getElementById('chatForm'); const chatInput = document.getElementById('chatInput'); const modelSelect = document.getElementById('modelSelect'); const sysPromptInput = document.getElementById('systemPrompt'); const tempInput = document.getElementById('tempInput'); const maxTokensInput = document.getElementById('maxTokensInput'); const sendBtn = document.getElementById('sendBtn'); const stopBtn = document.getElementById('stopBtn');
             let history = []; let abortController = null;
             function clearChat() { history = []; chatBox.innerHTML = '<div class="empty" id="emptyChat">Start a conversation.</div>'; }
             function bubble(role, content) { document.getElementById('emptyChat')?.remove(); const wrap = document.createElement('div'); wrap.style.cssText = 'margin-bottom:1.25rem;padding-bottom:1.25rem;border-bottom:1px solid var(--border);'; const roleEl = document.createElement('div'); roleEl.style.cssText = 'font-size:0.75rem;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:' + (role === 'user' ? 'var(--primary-hover)' : 'var(--success)') + ';margin-bottom:0.4rem;'; roleEl.textContent = role === 'user' ? 'You' : 'Assistant'; const body = document.createElement('div'); body.className = 'markdown-body'; body.innerHTML = content; wrap.appendChild(roleEl); wrap.appendChild(body); chatBox.appendChild(wrap); chatBox.scrollTop = chatBox.scrollHeight; return body; }
             function renderAssistant(el, raw) { let thinking = ''; let clean = raw.replace(/<think>([\s\S]*?)<\/think>/g, (_, p) => { thinking += `<details style="margin-bottom:0.6rem;font-size:0.9em;color:var(--text-muted);"><summary style="cursor:pointer;">💭 Thinking</summary><div style="padding-left:1rem;border-left:2px solid var(--border-light);margin-top:0.5rem;">${marked.parse(p.trim())}</div></details>`; return ''; }); const openMatch = clean.match(/<think>([\s\S]*)$/); if (openMatch) { thinking += `<details open style="margin-bottom:0.6rem;font-size:0.9em;color:var(--text-muted);"><summary style="cursor:pointer;">💭 Thinking…</summary><div style="padding-left:1rem;border-left:2px solid var(--border-light);margin-top:0.5rem;">${marked.parse(openMatch[1].trim())}</div></details>`; clean = clean.replace(openMatch[0], ''); } el.innerHTML = thinking + marked.parse(clean || ''); }
             stopBtn.addEventListener('click', () => abortController?.abort());
-            chatForm.addEventListener('submit', async (e) => { e.preventDefault(); const text = chatInput.value.trim(); if (!text) return; chatInput.value = ''; bubble('user', text); history.push({ role: 'user', content: text }); const aiEl = bubble('assistant', '<span class="muted">…</span>'); let sys = sysPromptInput.value.trim(); const effort = effortInput.value; if (effort === 'none') sys = "Answer directly and concisely. Do not output any internal thinking process. " + sys; if (effort === 'high') sys = "Think deeply. Wrap internal reasoning in <think>…</think>. " + sys; const messages = sys ? [{ role: 'system', content: sys }, ...history] : history; abortController = new AbortController(); sendBtn.disabled = true; stopBtn.style.display = 'inline-flex'; let aiText = ''; try { const res = await fetch('/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: modelSelect.value, messages, stream: true, temperature: parseFloat(tempInput.value) || 0.7, max_tokens: parseInt(maxTokensInput.value) || 1024 }), signal: abortController.signal }); if (!res.ok) { let d = `HTTP ${res.status}`; try { d = (await res.json()).error || d; } catch {} throw new Error(d); } const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = ''; while (true) { const { done, value } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true }); const lines = buf.split('\n'); buf = lines.pop(); for (const line of lines) { if (!line.startsWith('data: ')) continue; const payload = line.slice(6); if (payload === '[DONE]') continue; try { const j = JSON.parse(payload); const delta = j.choices?.[0]?.delta; if (delta?.content) { aiText += delta.content; renderAssistant(aiEl, aiText); chatBox.scrollTop = chatBox.scrollHeight; } } catch {} } } history.push({ role: 'assistant', content: aiText }); if (!aiText) aiEl.innerHTML = '<span class="muted">(empty response)</span>'; } catch (err) { if (err.name === 'AbortError') { aiEl.innerHTML += '<div class="muted" style="font-size:0.8rem;margin-top:0.5rem;">⏹ Stopped</div>'; } else { aiEl.innerHTML = `<div class="error">Error: ${err.message}</div>`; } } finally { sendBtn.disabled = false; stopBtn.style.display = 'none'; abortController = null; } });
+            chatForm.addEventListener('submit', async (e) => { 
+              e.preventDefault(); const text = chatInput.value.trim(); if (!text) return; chatInput.value = ''; bubble('user', text); history.push({ role: 'user', content: text }); const aiEl = bubble('assistant', '<span class="muted">…</span>'); 
+              
+              let sys = sysPromptInput.value.trim();
+              const reasoningEffort = document.getElementById('reasoningEffort').value;
+              const toolsInput = document.getElementById('toolsInput').value.trim();
+              const messages = sys ? [{ role: 'system', content: sys }, ...history] : history;
+              
+              let payload = {
+                model: modelSelect.value,
+                messages,
+                stream: true,
+                temperature: parseFloat(tempInput.value) || 0.7,
+                max_tokens: parseInt(maxTokensInput.value) || 1024,
+              };
+
+              if (reasoningEffort) payload.reasoning_effort = reasoningEffort;
+              if (toolsInput) {
+                try { payload.tools = JSON.parse(toolsInput); } 
+                catch (e) { toast('Invalid Tools JSON format', 'error'); return; }
+              }
+
+              abortController = new AbortController(); sendBtn.disabled = true; stopBtn.style.display = 'inline-flex'; let aiText = ''; 
+              
+              try { 
+                const res = await fetch('/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: abortController.signal }); 
+                if (!res.ok) { let d = `HTTP ${res.status}`; try { d = (await res.json()).error || d; } catch {} throw new Error(d); } 
+                const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = ''; 
+                while (true) { const { done, value } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true }); const lines = buf.split('\n'); buf = lines.pop(); for (const line of lines) { if (!line.startsWith('data: ')) continue; const payloadStr = line.slice(6); if (payloadStr === '[DONE]') continue; try { const j = JSON.parse(payloadStr); const delta = j.choices?.[0]?.delta; if (delta?.content) { aiText += delta.content; renderAssistant(aiEl, aiText); chatBox.scrollTop = chatBox.scrollHeight; } if (delta?.tool_calls) { aiText += `\n\n**Tool Call:**\n\`\`\`json\n${JSON.stringify(delta.tool_calls, null, 2)}\n\`\`\`\n`; renderAssistant(aiEl, aiText); chatBox.scrollTop = chatBox.scrollHeight; } } catch {} } } 
+                history.push({ role: 'assistant', content: aiText }); if (!aiText) aiEl.innerHTML = '<span class="muted">(empty response)</span>'; 
+              } catch (err) { 
+                if (err.name === 'AbortError') { aiEl.innerHTML += '<div class="muted" style="font-size:0.8rem;margin-top:0.5rem;">⏹ Stopped</div>'; } 
+                else { aiEl.innerHTML = `<div class="error">Error: ${err.message}</div>`; } 
+              } finally { sendBtn.disabled = false; stopBtn.style.display = 'none'; abortController = null; } 
+            });
           </script>
           {% endblock %}
           HTMLEOF
