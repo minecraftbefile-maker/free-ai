@@ -91,29 +91,24 @@ jobs:
           DATA_DIR.mkdir(exist_ok=True)
           MODELS_DIR.mkdir(exist_ok=True)
 
-          # ---- Persistent secret so sessions survive restarts ----
           def _load_secret() -> str:
               try:
                   if SECRET_FILE.exists():
                       s = SECRET_FILE.read_text().strip()
-                      if len(s) >= 32:
-                          return s
+                      if len(s) >= 32: return s
                   s = secrets.token_hex(32)
                   SECRET_FILE.write_text(s)
                   SECRET_FILE.chmod(0o600)
                   return s
-              except Exception:
-                  return secrets.token_hex(32)
+              except Exception: return secrets.token_hex(32)
 
           SECRET_KEY = _load_secret()
 
           def atomic_write(path: Path, content: str):
               tmp = path.with_suffix(path.suffix + f".{uuid.uuid4().hex}.tmp")
               tmp.write_text(content)
-              try:
-                  tmp.chmod(0o600)
-              except Exception:
-                  pass
+              try: tmp.chmod(0o600)
+              except Exception: pass
               os.replace(tmp, path)
 
           state_lock = threading.RLock()
@@ -134,7 +129,6 @@ jobs:
               response.headers["X-Content-Type-Options"] = "nosniff"
               response.headers["X-Frame-Options"] = "SAMEORIGIN"
               response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-              response.headers["Permissions-Policy"] = "interest-cohort=()"
               return response
 
           @app.exception_handler(Exception)
@@ -150,46 +144,34 @@ jobs:
           templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
           hf_api = HfApi()
 
-          # ================= State helpers (atomic) =================
           def load_keys() -> List[Dict[str, Any]]:
               with state_lock:
                   if not KEYS_FILE.exists():
                       dk = create_key_obj("Default Admin Key")
                       save_keys([dk])
                       return [dk]
-                  try:
-                      return json.loads(KEYS_FILE.read_text())
-                  except Exception:
-                      log.warning("keys.json corrupt, resetting")
-                      return []
+                  try: return json.loads(KEYS_FILE.read_text())
+                  except Exception: return []
 
           def save_keys(keys: List[Dict[str, Any]]):
-              with state_lock:
-                  atomic_write(KEYS_FILE, json.dumps(keys, indent=2))
+              with state_lock: atomic_write(KEYS_FILE, json.dumps(keys, indent=2))
 
           def load_config() -> Dict[str, Any]:
               with state_lock:
-                  try:
-                      return json.loads(CONFIG_FILE.read_text()) if CONFIG_FILE.exists() else {}
-                  except Exception:
-                      log.warning("config.json corrupt, resetting")
-                      return {}
+                  try: return json.loads(CONFIG_FILE.read_text()) if CONFIG_FILE.exists() else {}
+                  except Exception: return {}
 
           def save_config(cfg: Dict[str, Any]):
-              with state_lock:
-                  atomic_write(CONFIG_FILE, json.dumps(cfg, indent=2))
+              with state_lock: atomic_write(CONFIG_FILE, json.dumps(cfg, indent=2))
 
           def create_key_obj(name: str, expires_days: int = 0, max_req: int = 0, max_tok: int = 0) -> Dict[str, Any]:
               now = int(time.time())
               return {
-                  "id": str(uuid.uuid4()),
-                  "name": name,
-                  "key": "sk-" + secrets.token_hex(24),
-                  "created_at": now,
+                  "id": str(uuid.uuid4()), "name": name,
+                  "key": "sk-" + secrets.token_hex(24), "created_at": now,
                   "expires_at": now + expires_days * 86400 if expires_days > 0 else 0,
                   "max_requests": max_req, "requests_used": 0,
-                  "max_tokens": max_tok, "tokens_used": 0,
-                  "active": True,
+                  "max_tokens": max_tok, "tokens_used": 0, "active": True,
               }
 
           def increment_usage(key_id: str, tokens_used: int):
@@ -203,22 +185,16 @@ jobs:
                   save_keys(keys)
 
           def validate_key(token: str) -> Dict[str, Any]:
-              """Check active + expiry + limits. Raises HTTPException."""
               now = int(time.time())
               for k in load_keys():
                   if k.get("key") == token:
-                      if not k.get("active", True):
-                          raise HTTPException(403, "Key revoked")
-                      if k.get("expires_at", 0) > 0 and now > k["expires_at"]:
-                          raise HTTPException(403, "Key expired")
-                      if k.get("max_requests", 0) > 0 and k.get("requests_used", 0) >= k["max_requests"]:
-                          raise HTTPException(429, "Request quota exceeded")
-                      if k.get("max_tokens", 0) > 0 and k.get("tokens_used", 0) >= k["max_tokens"]:
-                          raise HTTPException(429, "Token quota exceeded")
+                      if not k.get("active", True): raise HTTPException(403, "Key revoked")
+                      if k.get("expires_at", 0) > 0 and now > k["expires_at"]: raise HTTPException(403, "Key expired")
+                      if k.get("max_requests", 0) > 0 and k.get("requests_used", 0) >= k["max_requests"]: raise HTTPException(429, "Request quota exceeded")
+                      if k.get("max_tokens", 0) > 0 and k.get("tokens_used", 0) >= k["max_tokens"]: raise HTTPException(429, "Token quota exceeded")
                       return k
               raise HTTPException(401, "Invalid API key")
 
-          # ================= Model wrappers =================
           class BaseModel:
               def generate(self, messages, **kw) -> dict: raise NotImplementedError
               async def stream(self, messages, **kw) -> AsyncGenerator[dict, None]: raise NotImplementedError
@@ -226,17 +202,11 @@ jobs:
 
           class LlamaCppModel(BaseModel):
               def __init__(self, model_path: str, n_ctx: int = 2048):
-                  from llama_cpp import Llama  # lazy import → crash isolation
+                  from llama_cpp import Llama
                   self.llm = Llama(
-                      model_path=model_path,
-                      n_ctx=n_ctx,
-                      n_threads=physical_cores,
-                      n_threads_batch=physical_cores,
-                      n_batch=256,
-                      n_gpu_layers=0,
-                      use_mlock=False,
-                      use_mmap=True,
-                      verbose=False,
+                      model_path=model_path, n_ctx=n_ctx,
+                      n_threads=physical_cores, n_threads_batch=physical_cores,
+                      n_batch=256, n_gpu_layers=0, use_mlock=False, use_mmap=True, verbose=False,
                   )
                   self.model_name = Path(model_path).name
 
@@ -248,21 +218,26 @@ jobs:
                       yield chunk
 
               def close(self):
-                  try:
-                      self.llm.close()
-                  except Exception:
-                      pass
+                  try: self.llm.close()
+                  except Exception: pass
 
           class AirLLMModel(BaseModel):
               def __init__(self, repo_id: str, compression: Optional[str] = None):
                   if not AIRLLM_AVAILABLE:
                       raise RuntimeError("AirLLM is not installed.")
+                  
+                  if repo_id.endswith(".gguf") or "gguf" in repo_id.lower():
+                      raise ValueError("AirLLM cannot load GGUF models. Please provide a PyTorch model repo ID (e.g., 'Qwen/Qwen2.5-1.5B-Instruct').")
+                  if "http" in repo_id or ".git" in repo_id or "huggingface.co" in repo_id:
+                      raise ValueError("Please provide the exact Repo ID (e.g., 'Qwen/Qwen2.5-1.5B-Instruct'), not a URL.")
+                  if "/" not in repo_id:
+                      raise ValueError("Invalid Repo ID format. It must look like 'author/model-name'.")
+                  
                   try:
                       import torch
-                      if not torch.cuda.is_available():
-                          compression = None
-                  except ImportError:
-                      compression = None
+                      if not torch.cuda.is_available(): compression = None
+                  except ImportError: compression = None
+                  
                   self.model = AirLLMAutoModel.from_pretrained(repo_id, compression=compression, device="cpu")
                   self.repo_id = repo_id
                   self.tokenizer = self.model.tokenizer
@@ -277,8 +252,7 @@ jobs:
                   inp = self.tokenizer([prompt], return_tensors="pt", return_attention_mask=False, truncation=True, max_length=4096)
                   out = self.model.generate(inp["input_ids"], max_new_tokens=max_tokens, use_cache=True, return_dict_in_generate=True)
                   text = self.tokenizer.decode(out.sequences[0], skip_special_tokens=True)
-                  if text.startswith(prompt):
-                      text = text[len(prompt):].lstrip()
+                  if text.startswith(prompt): text = text[len(prompt):].lstrip()
                   pt = int(len(inp["input_ids"][0]))
                   ct = int(len(out.sequences[0])) - pt
                   return {
@@ -295,18 +269,15 @@ jobs:
                       new_token = out.sequences[0][-1:]
                       generated = out.sequences
                       txt = self.tokenizer.decode(new_token, skip_special_tokens=True)
-                      if txt:
-                          yield {"choices": [{"delta": {"content": txt}, "index": 0, "finish_reason": None}]}
-                      if new_token.item() == self.tokenizer.eos_token_id:
-                          break
+                      if txt: yield {"choices": [{"delta": {"content": txt}, "index": 0, "finish_reason": None}]}
+                      if new_token.item() == self.tokenizer.eos_token_id: break
                   yield {"choices": [{"delta": {}, "index": 0, "finish_reason": "stop"}]}
 
               def close(self):
                   try:
                       self.model = None
                       import gc; gc.collect()
-                  except Exception:
-                      pass
+                  except Exception: pass
 
           class ModelManager:
               def __init__(self):
@@ -318,18 +289,15 @@ jobs:
                   if "/" in name or "\\" in name or name.startswith(".") or not name.endswith(".gguf"):
                       raise HTTPException(400, "Invalid model filename")
                   p = (MODELS_DIR / name).resolve()
-                  if MODELS_DIR.resolve() not in p.parents:
-                      raise HTTPException(400, "Invalid model path")
+                  if MODELS_DIR.resolve() not in p.parents: raise HTTPException(400, "Invalid model path")
                   return p
 
               def load_model(self, model_identifier: str, runtime: str = "llama-cpp", **kw):
                   with self.lock:
-                      if model_identifier in self.models:
-                          return
+                      if model_identifier in self.models: return
                       if runtime == "llama-cpp":
                           path = self._safe_gguf_name(model_identifier)
-                          if not path.exists():
-                              raise HTTPException(404, "Model file not found")
+                          if not path.exists(): raise HTTPException(404, "Model file not found")
                           with inference_lock:
                               try:
                                   self.models[model_identifier] = LlamaCppModel(str(path))
@@ -339,8 +307,7 @@ jobs:
                                   self.model_runtimes.pop(model_identifier, None)
                                   raise
                       elif runtime == "airllm":
-                          if not AIRLLM_AVAILABLE:
-                              raise HTTPException(503, "AirLLM not available")
+                          if not AIRLLM_AVAILABLE: raise HTTPException(503, "AirLLM not available")
                           with inference_lock:
                               try:
                                   self.models[model_identifier] = AirLLMModel(model_identifier, compression=kw.get("compression"))
@@ -349,8 +316,7 @@ jobs:
                                   self.models.pop(model_identifier, None)
                                   self.model_runtimes.pop(model_identifier, None)
                                   raise
-                      else:
-                          raise HTTPException(400, "Unknown runtime")
+                      else: raise HTTPException(400, "Unknown runtime")
 
               def unload_model(self, name: str):
                   with self.lock:
@@ -358,30 +324,24 @@ jobs:
                       self.model_runtimes.pop(name, None)
                   if m:
                       with inference_lock:
-                          try:
-                              m.close()
-                          except Exception:
-                              pass
+                          try: m.close()
+                          except Exception: pass
 
               def get_model(self, name: str) -> BaseModel:
                   with self.lock:
                       if name not in self.models:
-                          if not self.models:
-                              raise RuntimeError("No models loaded")
+                          if not self.models: raise RuntimeError("No models loaded")
                           name = list(self.models.keys())[0]
                       return self.models[name]
 
               def get_runtime(self, name: str) -> str:
-                  with self.lock:
-                      return self.model_runtimes.get(name, "llama-cpp")
+                  with self.lock: return self.model_runtimes.get(name, "llama-cpp")
 
               def list_models(self):
-                  with self.lock:
-                      return list(self.models.keys())
+                  with self.lock: return list(self.models.keys())
 
               def generate_sync(self, name, messages, **kw):
-                  with inference_lock:
-                      return self.get_model(name).generate(messages, **kw)
+                  with inference_lock: return self.get_model(name).generate(messages, **kw)
 
               def _worker(self, name, messages, q, stop_event, **kw):
                   try:
@@ -389,15 +349,13 @@ jobs:
                           with inference_lock:
                               model = self.get_model(name)
                               async for chunk in model.stream(messages, **kw):
-                                  if stop_event.is_set():
-                                      break
+                                  if stop_event.is_set(): break
                                   q.put(chunk)
                       asyncio.run(run())
                   except Exception as e:
                       log.exception("stream worker")
                       q.put({"error": str(e)})
-                  finally:
-                      q.put(None)
+                  finally: q.put(None)
 
               async def stream_async(self, name, messages, key_id, request, **kw):
                   stop_event = threading.Event()
@@ -408,18 +366,14 @@ jobs:
                   try:
                       while True:
                           if await request.is_disconnected():
-                              stop_event.set()
-                              break
+                              stop_event.set(); break
                           try:
                               chunk = await asyncio.wait_for(asyncio.to_thread(q.get), timeout=15.0)
                           except asyncio.TimeoutError:
-                              yield ": keep-alive\n\n"
-                              continue
-                          if chunk is None:
-                              break
+                              yield ": keep-alive\n\n"; continue
+                          if chunk is None: break
                           if isinstance(chunk, dict) and "error" in chunk:
-                              yield f"data: {json.dumps(chunk)}\n\n"
-                              break
+                              yield f"data: {json.dumps(chunk)}\n\n"; break
                           if isinstance(chunk, dict):
                               chunk["model"] = name
                               if chunk.get("choices") and chunk["choices"][0].get("delta", {}).get("content"):
@@ -430,17 +384,14 @@ jobs:
                       if not await request.is_disconnected():
                           await asyncio.to_thread(increment_usage, key_id, tokens)
                   except asyncio.CancelledError:
-                      stop_event.set()
-                      raise
-                  finally:
-                      stop_event.set()
+                      stop_event.set(); raise
+                  finally: stop_event.set()
 
               async def generate_async(self, name, messages, **kw):
                   return await asyncio.to_thread(self.generate_sync, name, messages, **kw)
 
           manager = ModelManager()
 
-          # ================= Auth helpers =================
           def hash_password(password: str) -> str:
               salt = secrets.token_hex(16)
               h = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 200_000).hex()
@@ -451,10 +402,8 @@ jobs:
                   salt, expected = stored.split("$", 1)
                   actual = hashlib.pbkdf2_hmac("sha256", password.encode(), salt.encode(), 200_000).hex()
                   return secrets.compare_digest(actual, expected)
-              except Exception:
-                  return False
+              except Exception: return False
 
-          # Brute-force protection
           login_attempts: Dict[str, Dict[str, float]] = {}
           login_lock = threading.Lock()
 
@@ -462,8 +411,7 @@ jobs:
               now = time.time()
               with login_lock:
                   for k in list(login_attempts.keys()):
-                      if now - login_attempts[k]["last"] > 300:
-                          del login_attempts[k]
+                      if now - login_attempts[k]["last"] > 300: del login_attempts[k]
                   rec = login_attempts.get(ip)
                   if rec and rec["count"] >= 5 and now - rec["last"] < 300:
                       raise HTTPException(429, "Too many attempts. Try again in a few minutes.")
@@ -472,47 +420,37 @@ jobs:
               now = time.time()
               with login_lock:
                   rec = login_attempts.get(ip, {"count": 0, "last": now})
-                  if now - rec["last"] > 300:
-                      rec["count"] = 0
+                  if now - rec["last"] > 300: rec["count"] = 0
                   rec["count"] += 1
                   rec["last"] = now
                   login_attempts[ip] = rec
 
           def require_user(request: Request):
-              if not request.session.get("user"):
-                  raise HTTPException(status_code=303, headers={"Location": "/login"})
+              if not request.session.get("user"): raise HTTPException(status_code=303, headers={"Location": "/login"})
               return request.session["user"]
 
           def require_api_user(request: Request):
-              if request.session.get("user"):
-                  return {"id": "admin-session", "name": "WebUI Admin"}
+              if request.session.get("user"): return {"id": "admin-session", "name": "WebUI Admin"}
               auth = request.headers.get("Authorization", "")
-              if not auth.startswith("Bearer "):
-                  raise HTTPException(401, "Missing token")
+              if not auth.startswith("Bearer "): raise HTTPException(401, "Missing token")
               return validate_key(auth[7:])
 
-          # ================= Auth routes =================
           @app.get("/setup", response_class=HTMLResponse)
           async def setup_page(request: Request):
-              if "password_hash" in load_config():
-                  return RedirectResponse(url="/login")
+              if "password_hash" in load_config(): return RedirectResponse(url="/login")
               return templates.TemplateResponse(request, "setup.html", {})
 
           @app.post("/setup")
           async def setup(request: Request, password: str = Form(...), confirm: str = Form(...)):
-              if "password_hash" in load_config():
-                  return RedirectResponse(url="/login")
+              if "password_hash" in load_config(): return RedirectResponse(url="/login")
               if password != confirm or len(password) < 6:
                   return templates.TemplateResponse(request, "setup.html", {"error": "Password must match and be ≥ 6 chars."})
-              cfg = load_config()
-              cfg["password_hash"] = hash_password(password)
-              save_config(cfg)
+              cfg = load_config(); cfg["password_hash"] = hash_password(password); save_config(cfg)
               return RedirectResponse(url="/login", status_code=HTTP_303_SEE_OTHER)
 
           @app.get("/login", response_class=HTMLResponse)
           async def login_page(request: Request):
-              if "password_hash" not in load_config():
-                  return RedirectResponse(url="/setup")
+              if "password_hash" not in load_config(): return RedirectResponse(url="/setup")
               return templates.TemplateResponse(request, "login.html", {})
 
           @app.post("/login")
@@ -521,8 +459,7 @@ jobs:
               check_login_rate(ip)
               if check_password(password, load_config().get("password_hash", "")):
                   request.session["user"] = "admin"
-                  with login_lock:
-                      login_attempts.pop(ip, None)
+                  with login_lock: login_attempts.pop(ip, None)
                   return RedirectResponse(url="/", status_code=HTTP_303_SEE_OTHER)
               record_failed(ip)
               return templates.TemplateResponse(request, "login.html", {"error": "Wrong password."})
@@ -532,36 +469,29 @@ jobs:
               request.session.clear()
               return RedirectResponse(url="/login")
 
-          # ================= Pages =================
           @app.get("/", response_class=HTMLResponse)
           async def dashboard(request: Request, user: str = Depends(require_user)):
               loaded = manager.list_models()
               gguf = sorted(f.name for f in MODELS_DIR.glob("*.gguf") if f.name not in loaded)
               cfg = load_config()
               return templates.TemplateResponse(request, "dashboard.html", {
-                  "user": user,
-                  "loaded_models": loaded,
-                  "available_gguf_models": gguf,
-                  "airllm_available": AIRLLM_AVAILABLE,
+                  "user": user, "loaded_models": loaded,
+                  "available_gguf_models": gguf, "airllm_available": AIRLLM_AVAILABLE,
                   "base_url": str(request.base_url).rstrip("/"),
+                  "manager": manager, # <--- FIXED 500 ERROR HERE
                   "has_pw": "password_hash" in cfg,
               })
 
           @app.get("/playground", response_class=HTMLResponse)
           async def playground_page(request: Request, user: str = Depends(require_user)):
-              return templates.TemplateResponse(request, "playground.html", {
-                  "user": user, "loaded_models": manager.list_models()
-              })
+              return templates.TemplateResponse(request, "playground.html", {"user": user, "loaded_models": manager.list_models()})
 
           @app.get("/keys", response_class=HTMLResponse)
           async def keys_page(request: Request, user: str = Depends(require_user)):
               keys = load_keys()
               for k in keys:
                   k["masked"] = f"{k['key'][:10]}…{k['key'][-4:]}"
-                  k["expires_str"] = (
-                      datetime.datetime.fromtimestamp(k["expires_at"]).strftime("%Y-%m-%d")
-                      if k["expires_at"] > 0 else "Never"
-                  )
+                  k["expires_str"] = datetime.datetime.fromtimestamp(k["expires_at"]).strftime("%Y-%m-%d") if k["expires_at"] > 0 else "Never"
                   now = int(time.time())
                   k["expired"] = k["expires_at"] > 0 and now > k["expires_at"]
               return templates.TemplateResponse(request, "keys.html", {"user": user, "keys": keys})
@@ -570,53 +500,34 @@ jobs:
           async def store_page(request: Request, user: str = Depends(require_user)):
               return templates.TemplateResponse(request, "store.html", {"user": user, "airllm_available": AIRLLM_AVAILABLE})
 
-          # ================= API: keys =================
           @app.get("/api/keys")
-          async def api_list_keys(user: dict = Depends(require_api_user)):
-              return load_keys()
+          async def api_list_keys(user: dict = Depends(require_api_user)): return load_keys()
 
           @app.post("/api/keys")
           async def api_create_key(request: Request, user: dict = Depends(require_api_user)):
               b = await request.json()
-              nk = create_key_obj(
-                  str(b.get("name", "Key"))[:80],
-                  int(b.get("expires_days", 0) or 0),
-                  int(b.get("max_req", 0) or 0),
-                  int(b.get("max_tok", 0) or 0),
-              )
-              keys = load_keys()
-              keys.append(nk)
-              save_keys(keys)
+              nk = create_key_obj(str(b.get("name", "Key"))[:80], int(b.get("expires_days", 0) or 0), int(b.get("max_req", 0) or 0), int(b.get("max_tok", 0) or 0))
+              keys = load_keys(); keys.append(nk); save_keys(keys)
               return nk
 
           @app.delete("/api/keys/{key_id}")
           async def api_delete_key(key_id: str, user: dict = Depends(require_api_user)):
-              save_keys([k for k in load_keys() if k["id"] != key_id])
-              return {"status": "deleted"}
+              save_keys([k for k in load_keys() if k["id"] != key_id]); return {"status": "deleted"}
 
           @app.put("/api/keys/{key_id}/toggle")
           async def api_toggle_key(key_id: str, user: dict = Depends(require_api_user)):
               keys = load_keys()
               for k in keys:
-                  if k["id"] == key_id:
-                      k["active"] = not k.get("active", True)
-              save_keys(keys)
-              return {"status": "toggled"}
+                  if k["id"] == key_id: k["active"] = not k.get("active", True)
+              save_keys(keys); return {"status": "toggled"}
 
-          # ================= API: models =================
           @app.post("/api/load-model")
           async def api_load_model(request: Request, user: dict = Depends(require_api_user)):
               b = await request.json()
               try:
-                  await asyncio.to_thread(
-                      manager.load_model,
-                      b.get("model_name"),
-                      runtime=b.get("runtime", "llama-cpp"),
-                      compression=b.get("compression"),
-                  )
+                  await asyncio.to_thread(manager.load_model, b.get("model_name"), runtime=b.get("runtime", "llama-cpp"), compression=b.get("compression"))
                   return {"status": "ok"}
-              except HTTPException:
-                  raise
+              except HTTPException: raise
               except Exception as e:
                   log.exception("load-model")
                   return JSONResponse(status_code=500, content={"error": str(e)[:300]})
@@ -624,68 +535,43 @@ jobs:
           @app.post("/api/unload-model")
           async def api_unload_model(request: Request, user: dict = Depends(require_api_user)):
               b = await request.json()
-              # Keep a strong reference so task isn't GC'd mid-flight
               task = asyncio.create_task(asyncio.to_thread(manager.unload_model, b.get("model_name")))
               app.state._unload_task = task
               return {"status": "unloading"}
 
-          # ================= API: store (auth'd) =================
           @app.get("/api/store/search")
           async def api_store_search(q: str = "", vision_only: bool = False, user: dict = Depends(require_api_user)):
               try:
-                  models = await asyncio.to_thread(
-                      hf_api.list_models,
-                      search=q, filter="gguf", pipeline_tag="text-generation",
-                      sort="downloads", limit=30, expand=["tags"],
-                  )
-                  return [
-                      {"id": m.id, "downloads": m.downloads,
-                       "is_vision": any(t in (m.tags or []) for t in ["vision", "multimodal"])}
-                      for m in models
-                  ]
-              except Exception as e:
-                  return JSONResponse(status_code=500, content={"error": str(e)[:300]})
+                  models = await asyncio.to_thread(hf_api.list_models, search=q, filter="gguf", pipeline_tag="text-generation", sort="downloads", limit=30, expand=["tags"])
+                  return [{"id": m.id, "downloads": m.downloads, "is_vision": any(t in (m.tags or []) for t in ["vision", "multimodal"])} for m in models]
+              except Exception as e: return JSONResponse(status_code=500, content={"error": str(e)[:300]})
 
           @app.get("/api/store/search-big")
           async def api_store_search_big(q: str = "", user: dict = Depends(require_api_user)):
               try:
-                  models = await asyncio.to_thread(
-                      hf_api.list_models,
-                      search=q, pipeline_tag="text-generation",
-                      sort="downloads", limit=30, expand=["tags"],
-                  )
-                  return [{"id": m.id, "downloads": m.downloads} for m in models]
-              except Exception as e:
-                  return JSONResponse(status_code=500, content={"error": str(e)[:300]})
+                  models = await asyncio.to_thread(hf_api.list_models, search=q, pipeline_tag="text-generation", sort="downloads", limit=50, expand=["tags"])
+                  valid_models = [m for m in models if "gguf" not in (m.tags or []) and "ggml" not in (m.tags or []) and "gguf" not in m.id.lower()]
+                  return [{"id": m.id, "downloads": m.downloads} for m in valid_models[:30]]
+              except Exception as e: return JSONResponse(status_code=500, content={"error": str(e)[:300]})
 
           @app.get("/api/store/files")
           async def api_store_files(repo_id: str, user: dict = Depends(require_api_user)):
-              if not re.fullmatch(r"[A-Za-z0-9._\-/]{3,200}", repo_id or ""):
-                  raise HTTPException(400, "Invalid repo id")
+              if not re.fullmatch(r"[A-Za-z0-9._\-/]{3,200}", repo_id or ""): raise HTTPException(400, "Invalid repo id")
               try:
                   files = await asyncio.to_thread(hf_api.list_repo_files, repo_id=repo_id)
                   return {"repo_id": repo_id, "files": sorted(f for f in files if f.endswith(".gguf"))}
-              except Exception as e:
-                  return JSONResponse(status_code=500, content={"error": str(e)[:300]})
+              except Exception as e: return JSONResponse(status_code=500, content={"error": str(e)[:300]})
 
           def robust_download(repo_id: str, filename: str):
-              # Safety: filename must be a plain .gguf and repo_id a HF identifier
-              if not filename.endswith(".gguf"):
-                  raise HTTPException(400, "Only .gguf files allowed")
-              if "/" in filename or "\\" in filename or filename.startswith("."):
+              if not filename.endswith(".gguf") or "/" in filename or "\\" in filename or filename.startswith("."):
                   raise HTTPException(400, "Invalid filename")
               if not re.fullmatch(r"[A-Za-z0-9._\-]+/[A-Za-z0-9._\-]+", repo_id or ""):
                   raise HTTPException(400, "Invalid repo id")
               url = f"https://huggingface.co/{repo_id}/resolve/main/{filename}"
-              host = urlparse(url).hostname
-              if host != "huggingface.co":
-                  raise HTTPException(400, "Bad host")
+              if urlparse(url).hostname != "huggingface.co": raise HTTPException(400, "Bad host")
               dest = MODELS_DIR / filename
               tmp = dest.with_suffix(".gguf.part")
-              subprocess.check_call([
-                  "curl", "-fL", "-C", "-", "--retry", "5", "--retry-delay", "3",
-                  "--max-time", "3600", "-o", str(tmp), url,
-              ])
+              subprocess.check_call(["curl", "-fL", "-C", "-", "--retry", "5", "--retry-delay", "3", "--max-time", "3600", "-o", str(tmp), url])
               os.replace(tmp, dest)
 
           @app.post("/api/download-model")
@@ -694,21 +580,12 @@ jobs:
               try:
                   await asyncio.to_thread(robust_download, b.get("repo_id"), b.get("filename"))
                   return {"status": "ok"}
-              except HTTPException:
-                  raise
-              except subprocess.CalledProcessError as e:
-                  return JSONResponse(status_code=500, content={"error": f"Download failed (exit {e.returncode})"})
-              except Exception as e:
-                  return JSONResponse(status_code=500, content={"error": str(e)[:300]})
+              except HTTPException: raise
+              except Exception as e: return JSONResponse(status_code=500, content={"error": str(e)[:300]})
 
-          # ================= OpenAI-compatible API =================
           @app.get("/v1/models")
           async def list_models(user: dict = Depends(require_api_user)):
-              return {"object": "list", "data": [
-                  {"id": m, "object": "model", "created": int(time.time()),
-                   "owned_by": "local", "runtime": manager.get_runtime(m)}
-                  for m in manager.list_models()
-              ]}
+              return {"object": "list", "data": [{"id": m, "object": "model", "created": int(time.time()), "owned_by": "local", "runtime": manager.get_runtime(m)} for m in manager.list_models()]}
 
           @app.post("/v1/chat/completions")
           async def chat_completions(request: Request, user: dict = Depends(require_api_user)):
@@ -716,22 +593,14 @@ jobs:
               model_name = body.pop("model", "auto")
               messages = body.pop("messages", [])
               stream = body.pop("stream", False)
-              if not isinstance(messages, list) or not messages:
-                  raise HTTPException(400, "messages must be a non-empty list")
+              if not isinstance(messages, list) or not messages: raise HTTPException(400, "messages must be a non-empty list")
               try:
                   if stream:
-                      return StreamingResponse(
-                          manager.stream_async(model_name, messages, user["id"], request, **body),
-                          media_type="text/event-stream",
-                      )
+                      return StreamingResponse(manager.stream_async(model_name, messages, user["id"], request, **body), media_type="text/event-stream")
                   res = await manager.generate_async(model_name, messages, **body)
-                  await asyncio.to_thread(
-                      increment_usage, user["id"],
-                      res.get("usage", {}).get("completion_tokens", 0),
-                  )
+                  await asyncio.to_thread(increment_usage, user["id"], res.get("usage", {}).get("completion_tokens", 0))
                   return JSONResponse(content=res)
-              except HTTPException:
-                  raise
+              except HTTPException: raise
               except Exception as e:
                   log.exception("chat")
                   return JSONResponse(status_code=500, content={"error": str(e)[:300]})
@@ -740,19 +609,10 @@ jobs:
           async def health():
               try:
                   mem = psutil.virtual_memory()
-                  return {
-                      "status": "ok",
-                      "loaded_models": manager.list_models(),
-                      "airllm_available": AIRLLM_AVAILABLE,
-                      "memory": {"total_mb": mem.total // 1024 // 1024,
-                                 "available_mb": mem.available // 1024 // 1024,
-                                 "percent": mem.percent},
-                  }
-              except Exception as e:
-                  return {"status": "degraded", "error": str(e)[:200]}
+                  return {"status": "ok", "loaded_models": manager.list_models(), "airllm_available": AIRLLM_AVAILABLE, "memory": {"total_mb": mem.total // 1024 // 1024, "available_mb": mem.available // 1024 // 1024, "percent": mem.percent}}
+              except Exception as e: return {"status": "degraded", "error": str(e)[:200]}
           PYEOF
 
-          # ============== base.html (modern UI) ==============
           cat > proxy/templates/base.html << 'HTMLEOF'
           <!DOCTYPE html>
           <html lang="en">
@@ -765,30 +625,14 @@ jobs:
             <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
             <style>
               :root {
-                --bg: #0a0e1a;
-                --bg-elevated: #111827;
-                --surface: #1a2233;
-                --surface-2: #232f45;
-                --surface-hover: #2a3950;
-                --border: #2a3950;
-                --border-light: #3a4560;
-                --text: #e8eefc;
-                --text-muted: #8d9ab8;
-                --text-dim: #6b7896;
-                --primary: #6366f1;
-                --primary-hover: #818cf8;
-                --primary-bg: rgba(99,102,241,0.12);
-                --success: #10b981;
-                --success-bg: rgba(16,185,129,0.12);
-                --warning: #f59e0b;
-                --warning-bg: rgba(245,158,11,0.12);
-                --error: #ef4444;
-                --error-bg: rgba(239,68,68,0.12);
-                --radius: 10px;
-                --radius-sm: 6px;
-                --radius-lg: 14px;
-                --shadow: 0 4px 20px rgba(0,0,0,0.4);
-                --shadow-lg: 0 10px 40px rgba(0,0,0,0.5);
+                --bg: #0a0e1a; --bg-elevated: #111827; --surface: #1a2233; --surface-2: #232f45; --surface-hover: #2a3950;
+                --border: #2a3950; --border-light: #3a4560; --text: #e8eefc; --text-muted: #8d9ab8; --text-dim: #6b7896;
+                --primary: #6366f1; --primary-hover: #818cf8; --primary-bg: rgba(99,102,241,0.12);
+                --success: #10b981; --success-bg: rgba(16,185,129,0.12);
+                --warning: #f59e0b; --warning-bg: rgba(245,158,11,0.12);
+                --error: #ef4444; --error-bg: rgba(239,68,68,0.12);
+                --radius: 10px; --radius-sm: 6px; --radius-lg: 14px;
+                --shadow: 0 4px 20px rgba(0,0,0,0.4); --shadow-lg: 0 10px 40px rgba(0,0,0,0.5);
                 --transition: 0.18s cubic-bezier(0.4,0,0.2,1);
               }
               * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -796,89 +640,28 @@ jobs:
               body {
                 font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
                 background: radial-gradient(ellipse at top, #151b2e 0%, var(--bg) 60%);
-                background-attachment: fixed;
-                color: var(--text);
-                line-height: 1.6;
-                font-size: 14px;
-                min-height: 100vh;
+                background-attachment: fixed; color: var(--text); line-height: 1.6; font-size: 14px; min-height: 100vh;
                 -webkit-font-smoothing: antialiased;
               }
               a { color: var(--primary-hover); text-decoration: none; }
               a:hover { text-decoration: underline; }
               .container { max-width: 1100px; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
-              .header {
-                display: flex; justify-content: space-between; align-items: center;
-                gap: 1rem; flex-wrap: wrap;
-                margin-bottom: 2rem; padding-bottom: 1.25rem;
-                border-bottom: 1px solid var(--border);
-              }
-              .logo {
-                font-size: 1.15rem; font-weight: 700; color: var(--text);
-                display: flex; align-items: center; gap: 0.5rem;
-              }
-              .logo::before {
-                content: ''; width: 26px; height: 26px; border-radius: 8px;
-                background: linear-gradient(135deg, #6366f1, #a855f7);
-                box-shadow: 0 0 20px rgba(99,102,241,0.5);
-              }
+              .header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: 2rem; padding-bottom: 1.25rem; border-bottom: 1px solid var(--border); }
+              .logo { font-size: 1.15rem; font-weight: 700; color: var(--text); display: flex; align-items: center; gap: 0.5rem; }
+              .logo::before { content: ''; width: 26px; height: 26px; border-radius: 8px; background: linear-gradient(135deg, #6366f1, #a855f7); box-shadow: 0 0 20px rgba(99,102,241,0.5); }
               .nav { display: flex; align-items: center; gap: 0.25rem; flex-wrap: wrap; }
-              .nav-link {
-                color: var(--text-muted); padding: 0.5rem 0.85rem;
-                border-radius: var(--radius-sm); font-weight: 500; font-size: 0.88rem;
-                transition: var(--transition);
-              }
+              .nav-link { color: var(--text-muted); padding: 0.5rem 0.85rem; border-radius: var(--radius-sm); font-weight: 500; font-size: 0.88rem; transition: var(--transition); }
               .nav-link:hover { color: var(--text); background: var(--surface); text-decoration: none; }
               .nav-link.active { color: var(--primary-hover); background: var(--primary-bg); }
-              .card {
-                background: var(--surface);
-                border: 1px solid var(--border);
-                border-radius: var(--radius);
-                padding: 1.5rem;
-                margin-bottom: 1.25rem;
-                transition: var(--transition);
-              }
+              .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.5rem; margin-bottom: 1.25rem; transition: var(--transition); }
               .card:hover { border-color: var(--border-light); }
-              .card h2 {
-                font-size: 0.95rem; font-weight: 600;
-                margin-bottom: 1.1rem; padding-bottom: 0.75rem;
-                border-bottom: 1px solid var(--border);
-                display: flex; justify-content: space-between; align-items: center;
-                color: var(--text);
-              }
-              label {
-                display: block; font-size: 0.8rem; font-weight: 500;
-                margin-bottom: 0.4rem; color: var(--text-muted);
-                text-transform: uppercase; letter-spacing: 0.03em;
-              }
-              input, select, textarea {
-                width: 100%; padding: 0.6rem 0.8rem;
-                background: var(--bg-elevated);
-                border: 1px solid var(--border);
-                border-radius: var(--radius-sm);
-                color: var(--text);
-                font-family: inherit; font-size: 14px;
-                transition: var(--transition);
-                margin-bottom: 1rem;
-              }
-              input:focus, select:focus, textarea:focus {
-                outline: none;
-                border-color: var(--primary);
-                box-shadow: 0 0 0 3px var(--primary-bg);
-              }
+              .card h2 { font-size: 0.95rem; font-weight: 600; margin-bottom: 1.1rem; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; color: var(--text); }
+              label { display: block; font-size: 0.8rem; font-weight: 500; margin-bottom: 0.4rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.03em; }
+              input, select, textarea { width: 100%; padding: 0.6rem 0.8rem; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text); font-family: inherit; font-size: 14px; transition: var(--transition); margin-bottom: 1rem; }
+              input:focus, select:focus, textarea:focus { outline: none; border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-bg); }
               input:disabled, button:disabled { opacity: 0.45; cursor: not-allowed; }
-              button {
-                padding: 0.55rem 1rem;
-                background: var(--primary);
-                color: white; border: none;
-                border-radius: var(--radius-sm);
-                cursor: pointer; font-family: inherit;
-                font-size: 0.875rem; font-weight: 500;
-                transition: var(--transition);
-                display: inline-flex; align-items: center; gap: 0.4rem;
-                justify-content: center;
-              }
+              button { padding: 0.55rem 1rem; background: var(--primary); color: white; border: none; border-radius: var(--radius-sm); cursor: pointer; font-family: inherit; font-size: 0.875rem; font-weight: 500; transition: var(--transition); display: inline-flex; align-items: center; gap: 0.4rem; justify-content: center; }
               button:hover:not(:disabled) { background: var(--primary-hover); transform: translateY(-1px); }
-              button:active:not(:disabled) { transform: translateY(0); }
               .btn-secondary { background: var(--surface-2); color: var(--text); }
               .btn-secondary:hover:not(:disabled) { background: var(--surface-hover); }
               .btn-danger { background: var(--error); }
@@ -893,140 +676,42 @@ jobs:
               .auth-wrap .card { padding: 2rem; }
               .auth-wrap h2 { font-size: 1.1rem; margin-bottom: 1.5rem; }
               .muted { color: var(--text-muted); font-size: 0.88rem; }
-              .error {
-                color: #fca5a5; background: var(--error-bg);
-                border: 1px solid rgba(239,68,68,0.3);
-                padding: 0.75rem 1rem; border-radius: var(--radius-sm);
-                margin-bottom: 1rem; font-size: 0.88rem;
-              }
-              .success-box {
-                color: #6ee7b7; background: var(--success-bg);
-                border: 1px solid rgba(16,185,129,0.3);
-                padding: 0.75rem 1rem; border-radius: var(--radius-sm);
-                margin-bottom: 1rem; font-size: 0.88rem;
-              }
-              .badge {
-                display: inline-flex; align-items: center;
-                padding: 0.15rem 0.6rem;
-                border-radius: 999px;
-                font-size: 0.72rem; font-weight: 600;
-                background: var(--surface-2);
-                border: 1px solid var(--border-light);
-                color: var(--text-muted);
-              }
+              .error { color: #fca5a5; background: var(--error-bg); border: 1px solid rgba(239,68,68,0.3); padding: 0.75rem 1rem; border-radius: var(--radius-sm); margin-bottom: 1rem; font-size: 0.88rem; }
+              .success-box { color: #6ee7b7; background: var(--success-bg); border: 1px solid rgba(16,185,129,0.3); padding: 0.75rem 1rem; border-radius: var(--radius-sm); margin-bottom: 1rem; font-size: 0.88rem; }
+              .badge { display: inline-flex; align-items: center; padding: 0.15rem 0.6rem; border-radius: 999px; font-size: 0.72rem; font-weight: 600; background: var(--surface-2); border: 1px solid var(--border-light); color: var(--text-muted); }
               .badge.primary { background: var(--primary-bg); color: var(--primary-hover); border-color: rgba(99,102,241,0.3); }
               .badge.success { background: var(--success-bg); color: #6ee7b7; border-color: rgba(16,185,129,0.3); }
               .badge.error { background: var(--error-bg); color: #fca5a5; border-color: rgba(239,68,68,0.3); }
               .badge.warning { background: var(--warning-bg); color: #fcd34d; border-color: rgba(245,158,11,0.3); }
               .markdown-body p { margin-bottom: 0.75rem; }
               .markdown-body ul, .markdown-body ol { margin-left: 1.5rem; margin-bottom: 0.75rem; }
-              .markdown-body code {
-                background: rgba(99,102,241,0.15); color: #c7d2fe;
-                padding: 0.15rem 0.4rem; border-radius: 4px;
-                font-family: 'JetBrains Mono', monospace; font-size: 0.85em;
-              }
-              .markdown-body pre {
-                background: var(--bg); padding: 1rem; border-radius: var(--radius-sm);
-                overflow-x: auto; margin-bottom: 0.75rem;
-                border: 1px solid var(--border);
-              }
-              .markdown-body pre code { background: transparent; padding: 0; color: var(--text); }
-
-              /* Toast */
-              #toastContainer {
-                position: fixed; top: 1rem; right: 1rem;
-                display: flex; flex-direction: column; gap: 0.5rem;
-                z-index: 10000; pointer-events: none;
-              }
-              .toast {
-                background: var(--surface-2); color: var(--text);
-                padding: 0.85rem 1.15rem; border-radius: var(--radius-sm);
-                border: 1px solid var(--border-light);
-                box-shadow: var(--shadow-lg);
-                font-size: 0.88rem; min-width: 240px; max-width: 400px;
-                pointer-events: auto;
-                animation: toastIn 0.25s ease;
-                display: flex; align-items: flex-start; gap: 0.6rem;
-                border-left: 3px solid var(--primary);
-              }
-              .toast.success { border-left-color: var(--success); }
-              .toast.error { border-left-color: var(--error); }
-              .toast.warning { border-left-color: var(--warning); }
+              .markdown-body code { background: rgba(99,102,241,0.15); color: #c7d2fe; padding: 0.15rem 0.4rem; border-radius: 4px; font-family: 'JetBrains Mono', monospace; font-size: 0.85em; }
+              .markdown-body pre { background: var(--bg); padding: 1rem; border-radius: var(--radius-sm); overflow-x: auto; margin-bottom: 0.75rem; border: 1px solid var(--border); }
+              #toastContainer { position: fixed; top: 1rem; right: 1rem; display: flex; flex-direction: column; gap: 0.5rem; z-index: 10000; pointer-events: none; }
+              .toast { background: var(--surface-2); color: var(--text); padding: 0.85rem 1.15rem; border-radius: var(--radius-sm); border: 1px solid var(--border-light); box-shadow: var(--shadow-lg); font-size: 0.88rem; min-width: 240px; max-width: 400px; pointer-events: auto; animation: toastIn 0.25s ease; display: flex; align-items: flex-start; gap: 0.6rem; border-left: 3px solid var(--primary); }
+              .toast.success { border-left-color: var(--success); } .toast.error { border-left-color: var(--error); } .toast.warning { border-left-color: var(--warning); }
               @keyframes toastIn { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
               @keyframes toastOut { to { transform: translateX(100%); opacity: 0; } }
-
-              /* Modal */
-              #modalOverlay {
-                position: fixed; inset: 0; background: rgba(0,0,0,0.7);
-                backdrop-filter: blur(4px);
-                display: none; align-items: center; justify-content: center;
-                z-index: 9000; padding: 1rem;
-              }
+              #modalOverlay { position: fixed; inset: 0; background: rgba(0,0,0,0.7); backdrop-filter: blur(4px); display: none; align-items: center; justify-content: center; z-index: 9000; padding: 1rem; }
               #modalOverlay.active { display: flex; animation: fadeIn 0.15s ease; }
               @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
-              .modal {
-                background: var(--surface); border: 1px solid var(--border-light);
-                border-radius: var(--radius-lg); padding: 1.75rem;
-                max-width: 480px; width: 100%;
-                box-shadow: var(--shadow-lg);
-                animation: modalIn 0.2s ease;
-              }
+              .modal { background: var(--surface); border: 1px solid var(--border-light); border-radius: var(--radius-lg); padding: 1.75rem; max-width: 480px; width: 100%; box-shadow: var(--shadow-lg); animation: modalIn 0.2s ease; }
               @keyframes modalIn { from { transform: scale(0.95); opacity: 0; } to { transform: scale(1); opacity: 1; } }
               .modal h3 { font-size: 1.1rem; margin-bottom: 0.75rem; }
               .modal p { color: var(--text-muted); margin-bottom: 1.5rem; font-size: 0.9rem; }
               .modal-actions { display: flex; gap: 0.5rem; justify-content: flex-end; }
-
-              /* Loading overlay */
-              #loadingOverlay {
-                position: fixed; inset: 0;
-                background: rgba(10,14,26,0.85);
-                backdrop-filter: blur(6px);
-                display: none; align-items: center; justify-content: center;
-                flex-direction: column; gap: 1rem;
-                z-index: 9500;
-              }
+              #loadingOverlay { position: fixed; inset: 0; background: rgba(10,14,26,0.85); backdrop-filter: blur(6px); display: none; align-items: center; justify-content: center; flex-direction: column; gap: 1rem; z-index: 9500; }
               #loadingOverlay.active { display: flex; }
-              .spinner {
-                width: 44px; height: 44px;
-                border: 3px solid var(--surface-2);
-                border-top-color: var(--primary);
-                border-radius: 50%;
-                animation: spin 0.8s linear infinite;
-              }
+              .spinner { width: 44px; height: 44px; border: 3px solid var(--surface-2); border-top-color: var(--primary); border-radius: 50%; animation: spin 0.8s linear infinite; }
               @keyframes spin { to { transform: rotate(360deg); } }
               #loadingText { color: var(--text); font-weight: 500; font-size: 0.95rem; }
-
-              /* Tables */
               table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
-              th {
-                text-align: left; padding: 0.75rem 0.5rem;
-                font-size: 0.72rem; font-weight: 600; text-transform: uppercase;
-                letter-spacing: 0.05em; color: var(--text-dim);
-                border-bottom: 1px solid var(--border);
-              }
+              th { text-align: left; padding: 0.75rem 0.5rem; font-size: 0.72rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-dim); border-bottom: 1px solid var(--border); }
               td { padding: 0.85rem 0.5rem; border-bottom: 1px solid var(--border); }
-              tr:last-child td { border-bottom: none; }
-              tr:hover td { background: rgba(255,255,255,0.02); }
-
-              /* Empty state */
+              tr:last-child td { border-bottom: none; } tr:hover td { background: rgba(255,255,255,0.02); }
               .empty { text-align: center; padding: 2rem 1rem; color: var(--text-muted); }
-              .empty::before {
-                content: '○'; display: block; font-size: 2rem;
-                margin-bottom: 0.5rem; color: var(--text-dim);
-              }
-
-              /* Mobile */
-              @media (max-width: 640px) {
-                .container { padding: 1rem 0.75rem 2rem; }
-                .header { margin-bottom: 1.25rem; }
-                .card { padding: 1.15rem; }
-                .nav-link { padding: 0.4rem 0.6rem; font-size: 0.8rem; }
-                .row { gap: 0.5rem; }
-                .row > div { flex: 1 1 100% !important; }
-                table { font-size: 0.78rem; }
-                th, td { padding: 0.6rem 0.3rem; }
-              }
-
+              .empty::before { content: '○'; display: block; font-size: 2rem; margin-bottom: 0.5rem; color: var(--text-dim); }
+              @media (max-width: 640px) { .container { padding: 1rem 0.75rem 2rem; } .header { margin-bottom: 1.25rem; } .card { padding: 1.15rem; } .nav-link { padding: 0.4rem 0.6rem; font-size: 0.8rem; } .row { gap: 0.5rem; } .row > div { flex: 1 1 100% !important; } table { font-size: 0.78rem; } th, td { padding: 0.6rem 0.3rem; } }
               ::-webkit-scrollbar { width: 8px; height: 8px; }
               ::-webkit-scrollbar-track { background: var(--bg); }
               ::-webkit-scrollbar-thumb { background: var(--surface-hover); border-radius: 4px; }
@@ -1035,730 +720,130 @@ jobs:
           </head>
           <body>
             <div id="toastContainer"></div>
-            <div id="loadingOverlay">
-              <div class="spinner"></div>
-              <div id="loadingText">Loading…</div>
-            </div>
-            <div id="modalOverlay">
-              <div class="modal">
-                <h3 id="modalTitle">Confirm</h3>
-                <p id="modalBody">Are you sure?</p>
-                <div class="modal-actions">
-                  <button class="btn-ghost" onclick="closeModal(false)">Cancel</button>
-                  <button id="modalConfirmBtn" class="btn-danger">Confirm</button>
-                </div>
-              </div>
-            </div>
-
+            <div id="loadingOverlay"><div class="spinner"></div><div id="loadingText">Loading…</div></div>
+            <div id="modalOverlay"><div class="modal"><h3 id="modalTitle">Confirm</h3><p id="modalBody">Are you sure?</p><div class="modal-actions"><button class="btn-ghost" onclick="closeModal(false)">Cancel</button><button id="modalConfirmBtn" class="btn-danger">Confirm</button></div></div></div>
             {% block body %}{% endblock %}
-
             <script>
-              // ---- Toast ----
-              function toast(msg, type = 'info', duration = 4000) {
-                const el = document.createElement('div');
-                el.className = 'toast ' + type;
-                el.textContent = msg;
-                document.getElementById('toastContainer').appendChild(el);
-                setTimeout(() => {
-                  el.style.animation = 'toastOut 0.25s ease forwards';
-                  setTimeout(() => el.remove(), 250);
-                }, duration);
-              }
-
-              // ---- Loading ----
-              function showLoading(text) {
-                document.getElementById('loadingText').innerText = text || 'Loading…';
-                document.getElementById('loadingOverlay').classList.add('active');
-              }
-              function hideLoading() {
-                document.getElementById('loadingOverlay').classList.remove('active');
-              }
-
-              // ---- Modal ----
+              function toast(msg, type = 'info', duration = 4000) { const el = document.createElement('div'); el.className = 'toast ' + type; el.textContent = msg; document.getElementById('toastContainer').appendChild(el); setTimeout(() => { el.style.animation = 'toastOut 0.25s ease forwards'; setTimeout(() => el.remove(), 250); }, duration); }
+              function showLoading(text) { document.getElementById('loadingText').innerText = text || 'Loading…'; document.getElementById('loadingOverlay').classList.add('active'); }
+              function hideLoading() { document.getElementById('loadingOverlay').classList.remove('active'); }
               let _modalResolve = null;
-              function confirmModal(title, body, danger = true) {
-                return new Promise((resolve) => {
-                  document.getElementById('modalTitle').textContent = title;
-                  document.getElementById('modalBody').textContent = body;
-                  const btn = document.getElementById('modalConfirmBtn');
-                  btn.className = danger ? 'btn-danger' : '';
-                  document.getElementById('modalOverlay').classList.add('active');
-                  _modalResolve = resolve;
-                });
-              }
-              function closeModal(v) {
-                document.getElementById('modalOverlay').classList.remove('active');
-                if (_modalResolve) { _modalResolve(v); _modalResolve = null; }
-              }
+              function confirmModal(title, body, danger = true) { return new Promise((resolve) => { document.getElementById('modalTitle').textContent = title; document.getElementById('modalBody').textContent = body; const btn = document.getElementById('modalConfirmBtn'); btn.className = danger ? 'btn-danger' : ''; document.getElementById('modalOverlay').classList.add('active'); _modalResolve = resolve; }); }
+              function closeModal(v) { document.getElementById('modalOverlay').classList.remove('active'); if (_modalResolve) { _modalResolve(v); _modalResolve = null; } }
               document.getElementById('modalConfirmBtn').addEventListener('click', () => closeModal(true));
-              document.getElementById('modalOverlay').addEventListener('click', (e) => {
-                if (e.target.id === 'modalOverlay') closeModal(false);
-              });
-
-              function copyText(text, btn) {
-                navigator.clipboard.writeText(text).then(() => {
-                  const orig = btn.textContent;
-                  btn.textContent = '✓ Copied';
-                  setTimeout(() => btn.textContent = orig, 1500);
-                }).catch(() => toast('Copy failed', 'error'));
-              }
-
-              // ---- API helper ----
-              async function api(path, opts = {}) {
-                const res = await fetch(path, {
-                  headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
-                  ...opts,
-                });
-                if (!res.ok) {
-                  let detail = `HTTP ${res.status}`;
-                  try { const j = await res.json(); detail = j.error || j.detail || detail; } catch {}
-                  throw new Error(detail);
-                }
-                return res.json();
-              }
+              document.getElementById('modalOverlay').addEventListener('click', (e) => { if (e.target.id === 'modalOverlay') closeModal(false); });
+              function copyText(text, btn) { navigator.clipboard.writeText(text).then(() => { const orig = btn.textContent; btn.textContent = '✓ Copied'; setTimeout(() => btn.textContent = orig, 1500); }).catch(() => toast('Copy failed', 'error')); }
+              async function api(path, opts = {}) { const res = await fetch(path, { headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) }, ...opts }); if (!res.ok) { let detail = `HTTP ${res.status}`; try { const j = await res.json(); detail = j.error || j.detail || detail; } catch {} throw new Error(detail); } return res.json(); }
             </script>
           </body>
           </html>
           HTMLEOF
 
-          # ============== setup.html ==============
           cat > proxy/templates/setup.html << 'HTMLEOF'
           {% extends "base.html" %}
           {% block body %}
-          <div class="auth-wrap">
-            <div class="card">
-              <h2>Welcome — Set Up Admin</h2>
-              {% if error %}<div class="error">{{ error }}</div>{% endif %}
-              <form method="post" action="/setup">
-                <label>Password</label>
-                <input type="password" name="password" required minlength="6" autofocus autocomplete="new-password">
-                <label>Confirm Password</label>
-                <input type="password" name="confirm" required minlength="6" autocomplete="new-password">
-                <button type="submit" style="width:100%;">Create Admin Password</button>
-              </form>
-              <p class="muted" style="margin-top:1rem;font-size:0.8rem;">
-                Use at least 6 characters. This password protects the entire UI.
-              </p>
-            </div>
-          </div>
+          <div class="auth-wrap"><div class="card"><h2>Welcome — Set Up Admin</h2>{% if error %}<div class="error">{{ error }}</div>{% endif %}<form method="post" action="/setup"><label>Password</label><input type="password" name="password" required minlength="6" autofocus autocomplete="new-password"><label>Confirm Password</label><input type="password" name="confirm" required minlength="6" autocomplete="new-password"><button type="submit" style="width:100%;">Create Admin Password</button></form><p class="muted" style="margin-top:1rem;font-size:0.8rem;">Use at least 6 characters. This password protects the entire UI.</p></div></div>
           {% endblock %}
           HTMLEOF
 
-          # ============== login.html ==============
           cat > proxy/templates/login.html << 'HTMLEOF'
           {% extends "base.html" %}
           {% block body %}
-          <div class="auth-wrap">
-            <div class="card">
-              <h2>Sign In</h2>
-              {% if error %}<div class="error">{{ error }}</div>{% endif %}
-              <form method="post" action="/login">
-                <label>Password</label>
-                <input type="password" name="password" required autofocus autocomplete="current-password">
-                <button type="submit" style="width:100%;">Login</button>
-              </form>
-            </div>
-          </div>
+          <div class="auth-wrap"><div class="card"><h2>Sign In</h2>{% if error %}<div class="error">{{ error }}</div>{% endif %}<form method="post" action="/login"><label>Password</label><input type="password" name="password" required autofocus autocomplete="current-password"><button type="submit" style="width:100%;">Login</button></form></div></div>
           {% endblock %}
           HTMLEOF
 
-          # ============== dashboard.html ==============
           cat > proxy/templates/dashboard.html << 'HTMLEOF'
           {% extends "base.html" %}
           {% block body %}
           <div class="container">
-            <div class="header">
-              <div class="logo">Ultimate AI Suite</div>
-              <div class="nav">
-                <a href="/" class="nav-link active">Dashboard</a>
-                <a href="/playground" class="nav-link">Playground</a>
-                <a href="/keys" class="nav-link">API Keys</a>
-                <a href="/store" class="nav-link">Store</a>
-                <span class="muted" style="margin-left:0.5rem;">{{ user }}</span>
-                <a href="/logout" class="btn-ghost">Logout</a>
-              </div>
-            </div>
-
+            <div class="header"><div class="logo">Ultimate AI Suite</div><div class="nav"><a href="/" class="nav-link active">Dashboard</a><a href="/playground" class="nav-link">Playground</a><a href="/keys" class="nav-link">API Keys</a><a href="/store" class="nav-link">Store</a><span class="muted" style="margin-left:0.5rem;">{{ user }}</span><a href="/logout" class="btn-ghost">Logout</a></div></div>
             <div class="card">
               <h2>Loaded Models <span class="badge primary">{{ loaded_models|length }}</span></h2>
-              {% if loaded_models %}
-                {% for m in loaded_models %}
-                <div class="row" style="border-bottom:1px solid var(--border);padding:0.85rem 0;">
-                  <div style="flex:1;">
-                    <div style="font-weight:600;">{{ m }}</div>
-                    <div class="muted" style="font-size:0.8rem;">Runtime: {{ manager.get_runtime(m) }}</div>
-                  </div>
-                  <button class="btn-danger" onclick="unloadModel('{{ m }}')">Unload</button>
-                </div>
-                {% endfor %}
-              {% else %}
-                <div class="empty">No models loaded. Use the form below or the Store.</div>
-              {% endif %}
+              {% if loaded_models %}{% for m in loaded_models %}
+                <div class="row" style="border-bottom:1px solid var(--border);padding:0.85rem 0;"><div style="flex:1;"><div style="font-weight:600;">{{ m }}</div><div class="muted" style="font-size:0.8rem;">Runtime: {{ manager.get_runtime(m) }}</div></div><button class="btn-danger" onclick="unloadModel('{{ m }}')">Unload</button></div>
+              {% endfor %}{% else %}<div class="empty">No models loaded. Use the form below or the Store.</div>{% endif %}
             </div>
-
             {% if available_gguf_models or airllm_available %}
             <div class="card">
               <h2>Load Model</h2>
               <form id="loadModelForm">
                 <div class="row" style="margin-bottom:0.5rem;">
-                  <div style="flex:1;">
-                    <label>Runtime</label>
-                    <select id="runtimeSelect">
-                      <option value="llama-cpp" selected>llama-cpp (GGUF)</option>
-                      {% if airllm_available %}<option value="airllm">AirLLM (Hugging Face)</option>{% endif %}
-                    </select>
-                  </div>
-                  <div style="flex:1;" id="ggufSelector">
-                    <label>GGUF File</label>
-                    <select id="ggufModelSelect">
-                      {% for m in available_gguf_models %}<option value="{{ m }}">{{ m }}</option>{% else %}<option value="">— none available —</option>{% endfor %}
-                    </select>
-                  </div>
-                  <div style="flex:1;display:none;" id="airllmSelector">
-                    <label>Hugging Face Repo ID</label>
-                    <input type="text" id="airllmRepoInput" placeholder="meta-llama/Llama-3-70B" style="margin:0;">
-                  </div>
+                  <div style="flex:1;"><label>Runtime</label><select id="runtimeSelect"><option value="llama-cpp" selected>llama-cpp (GGUF)</option>{% if airllm_available %}<option value="airllm">AirLLM (Hugging Face)</option>{% endif %}</select></div>
+                  <div style="flex:1;" id="ggufSelector"><label>GGUF File</label><select id="ggufModelSelect">{% for m in available_gguf_models %}<option value="{{ m }}">{{ m }}</option>{% else %}<option value="">— none available —</option>{% endfor %}</select></div>
+                  <div style="flex:1;display:none;" id="airllmSelector"><label>Hugging Face Repo ID (PyTorch only)</label><input type="text" id="airllmRepoInput" placeholder="Qwen/Qwen2.5-1.5B-Instruct" style="margin:0;"><p class="muted" style="font-size:0.75rem; margin-top:0.25rem;">Do NOT use GGUF or URLs.</p></div>
                 </div>
-                <div class="row" style="margin-bottom:1rem;display:none;" id="airllmOptions">
-                  <div style="flex:1;">
-                    <label>Compression</label>
-                    <select id="compressionSelect">
-                      <option value="">None</option>
-                      <option value="4bit">4-bit</option>
-                      <option value="8bit">8-bit</option>
-                    </select>
-                  </div>
-                </div>
+                <div class="row" style="margin-bottom:1rem;display:none;" id="airllmOptions"><div style="flex:1;"><label>Compression</label><select id="compressionSelect"><option value="">None</option><option value="4bit">4-bit</option><option value="8bit">8-bit</option></select></div></div>
                 <button type="submit">Load Model</button>
               </form>
             </div>
             {% endif %}
-
-            <div class="card">
-              <h2>API Endpoint</h2>
-              <label>Base URL</label>
-              <div class="input-group">
-                <input type="text" id="baseUrl" value="{{ base_url }}/v1" readonly>
-                <button class="btn-secondary" onclick="copyText(document.getElementById('baseUrl').value, this)">Copy</button>
-              </div>
-              <p class="muted" style="font-size:0.82rem;margin-top:-0.5rem;">
-                Use with <code>Authorization: Bearer sk-…</code> from the API Keys page.
-              </p>
-            </div>
+            <div class="card"><h2>API Endpoint</h2><label>Base URL</label><div class="input-group"><input type="text" id="baseUrl" value="{{ base_url }}/v1" readonly><button class="btn-secondary" onclick="copyText(document.getElementById('baseUrl').value, this)">Copy</button></div><p class="muted" style="font-size:0.82rem;margin-top:-0.5rem;">Use with <code>Authorization: Bearer sk-…</code> from the API Keys page.</p></div>
           </div>
-
           <script>
-            const runtimeSelect = document.getElementById('runtimeSelect');
-            const ggufSelector = document.getElementById('ggufSelector');
-            const airllmSelector = document.getElementById('airllmSelector');
-            const airllmOptions = document.getElementById('airllmOptions');
-
-            runtimeSelect.addEventListener('change', () => {
-              const isAir = runtimeSelect.value === 'airllm';
-              ggufSelector.style.display = isAir ? 'none' : 'block';
-              airllmSelector.style.display = isAir ? 'block' : 'none';
-              airllmOptions.style.display = isAir ? 'block' : 'none';
-            });
-
-            document.getElementById('loadModelForm').addEventListener('submit', async (e) => {
-              e.preventDefault();
-              const runtime = runtimeSelect.value;
-              const modelName = runtime === 'llama-cpp'
-                ? document.getElementById('ggufModelSelect').value
-                : document.getElementById('airllmRepoInput').value.trim();
-              if (!modelName) return toast('Please pick or enter a model', 'warning');
-              showLoading(`Loading ${modelName}…`);
-              try {
-                await api('/api/load-model', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    model_name: modelName,
-                    runtime,
-                    compression: runtime === 'airllm' ? (document.getElementById('compressionSelect').value || undefined) : undefined,
-                  }),
-                });
-                toast('Model loaded', 'success');
-                setTimeout(() => location.reload(), 800);
-              } catch (err) {
-                hideLoading();
-                toast('Load failed: ' + err.message, 'error', 7000);
-              }
-            });
-
-            async function unloadModel(name) {
-              if (!await confirmModal('Unload Model', `Unload "${name}"? Active requests will fail.`)) return;
-              showLoading('Unloading…');
-              try {
-                await api('/api/unload-model', { method: 'POST', body: JSON.stringify({ model_name: name }) });
-                toast('Unloaded', 'success');
-                setTimeout(() => location.reload(), 1200);
-              } catch (err) {
-                hideLoading();
-                toast('Unload failed: ' + err.message, 'error');
-              }
-            }
+            const runtimeSelect = document.getElementById('runtimeSelect'); const ggufSelector = document.getElementById('ggufSelector'); const airllmSelector = document.getElementById('airllmSelector'); const airllmOptions = document.getElementById('airllmOptions');
+            runtimeSelect.addEventListener('change', () => { const isAir = runtimeSelect.value === 'airllm'; ggufSelector.style.display = isAir ? 'none' : 'block'; airllmSelector.style.display = isAir ? 'block' : 'none'; airllmOptions.style.display = isAir ? 'block' : 'none'; });
+            document.getElementById('loadModelForm').addEventListener('submit', async (e) => { e.preventDefault(); const runtime = runtimeSelect.value; const modelName = runtime === 'llama-cpp' ? document.getElementById('ggufModelSelect').value : document.getElementById('airllmRepoInput').value.trim(); if (!modelName) return toast('Please pick or enter a model', 'warning'); showLoading(`Loading ${modelName}…`); try { await api('/api/load-model', { method: 'POST', body: JSON.stringify({ model_name: modelName, runtime, compression: runtime === 'airllm' ? (document.getElementById('compressionSelect').value || undefined) : undefined }) }); toast('Model loaded', 'success'); setTimeout(() => location.reload(), 800); } catch (err) { hideLoading(); toast('Load failed: ' + err.message, 'error', 7000); } });
+            async function unloadModel(name) { if (!await confirmModal('Unload Model', `Unload "${name}"? Active requests will fail.`)) return; showLoading('Unloading…'); try { await api('/api/unload-model', { method: 'POST', body: JSON.stringify({ model_name: name }) }); toast('Unloaded', 'success'); setTimeout(() => location.reload(), 1200); } catch (err) { hideLoading(); toast('Unload failed: ' + err.message, 'error'); } }
           </script>
           {% endblock %}
           HTMLEOF
 
-          # ============== playground.html ==============
           cat > proxy/templates/playground.html << 'HTMLEOF'
           {% extends "base.html" %}
           {% block body %}
           <div class="container">
-            <div class="header">
-              <div class="logo">Ultimate AI Suite</div>
-              <div class="nav">
-                <a href="/" class="nav-link">Dashboard</a>
-                <a href="/playground" class="nav-link active">Playground</a>
-                <a href="/keys" class="nav-link">API Keys</a>
-                <a href="/store" class="nav-link">Store</a>
-                <span class="muted" style="margin-left:0.5rem;">{{ user }}</span>
-                <a href="/logout" class="btn-ghost">Logout</a>
-              </div>
-            </div>
-
+            <div class="header"><div class="logo">Ultimate AI Suite</div><div class="nav"><a href="/" class="nav-link">Dashboard</a><a href="/playground" class="nav-link active">Playground</a><a href="/keys" class="nav-link">API Keys</a><a href="/store" class="nav-link">Store</a><span class="muted" style="margin-left:0.5rem;">{{ user }}</span><a href="/logout" class="btn-ghost">Logout</a></div></div>
             <div class="card" style="display:flex;flex-direction:column;height:calc(100vh - 160px);min-height:520px;">
-              <div class="row" style="margin-bottom:0.75rem;">
-                <select id="modelSelect" style="margin:0;flex:1;">
-                  {% for m in loaded_models %}<option value="{{ m }}">{{ m }}</option>{% else %}<option value="">No models loaded</option>{% endfor %}
-                </select>
-                <button class="btn-ghost" onclick="clearChat()">Clear</button>
-              </div>
-
-              <details style="margin-bottom:0.75rem;">
-                <summary style="cursor:pointer;color:var(--text-muted);font-size:0.85rem;">⚙ Settings</summary>
-                <div style="margin-top:0.75rem;padding:0.9rem;background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm);">
-                  <label>System Prompt</label>
-                  <textarea id="systemPrompt" rows="2" style="margin-bottom:0.75rem;">You are a helpful assistant.</textarea>
-                  <div class="row">
-                    <div style="flex:1;"><label>Think Effort</label>
-                      <select id="thinkEffort">
-                        <option value="none">None</option>
-                        <option value="auto" selected>Auto</option>
-                        <option value="high">High (deep)</option>
-                      </select>
-                    </div>
-                    <div style="flex:1;"><label>Temperature</label>
-                      <input type="number" id="tempInput" value="0.7" step="0.1" min="0" max="2" style="margin:0;">
-                    </div>
-                    <div style="flex:1;"><label>Max Tokens</label>
-                      <input type="number" id="maxTokensInput" value="1024" step="128" min="1" style="margin:0;">
-                    </div>
-                  </div>
-                </div>
-              </details>
-
-              <div id="chatBox" style="flex:1;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);padding:1rem;margin-bottom:0.75rem;background:var(--bg-elevated);">
-                <div class="empty" id="emptyChat">Start a conversation.</div>
-              </div>
-
-              <form id="chatForm" class="row">
-                <input type="text" id="chatInput" placeholder="Type a message…" style="flex:1;margin:0;" required {% if not loaded_models %}disabled{% endif %}>
-                <button type="submit" id="sendBtn" {% if not loaded_models %}disabled{% endif %}>Send</button>
-                <button type="button" id="stopBtn" class="btn-danger" style="display:none;">Stop</button>
-              </form>
+              <div class="row" style="margin-bottom:0.75rem;"><select id="modelSelect" style="margin:0;flex:1;">{% for m in loaded_models %}<option value="{{ m }}">{{ m }}</option>{% else %}<option value="">No models loaded</option>{% endfor %}</select><button class="btn-ghost" onclick="clearChat()">Clear</button></div>
+              <details style="margin-bottom:0.75rem;"><summary style="cursor:pointer;color:var(--text-muted);font-size:0.85rem;">⚙ Settings</summary><div style="margin-top:0.75rem;padding:0.9rem;background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm);"><label>System Prompt</label><textarea id="systemPrompt" rows="2" style="margin-bottom:0.75rem;">You are a helpful assistant.</textarea><div class="row"><div style="flex:1;"><label>Think Effort</label><select id="thinkEffort"><option value="none">None</option><option value="auto" selected>Auto</option><option value="high">High (deep)</option></select></div><div style="flex:1;"><label>Temperature</label><input type="number" id="tempInput" value="0.7" step="0.1" min="0" max="2" style="margin:0;"></div><div style="flex:1;"><label>Max Tokens</label><input type="number" id="maxTokensInput" value="1024" step="128" min="1" style="margin:0;"></div></div></div></details>
+              <div id="chatBox" style="flex:1;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm);padding:1rem;margin-bottom:0.75rem;background:var(--bg-elevated);"><div class="empty" id="emptyChat">Start a conversation.</div></div>
+              <form id="chatForm" class="row"><input type="text" id="chatInput" placeholder="Type a message…" style="flex:1;margin:0;" required {% if not loaded_models %}disabled{% endif %}><button type="submit" id="sendBtn" {% if not loaded_models %}disabled{% endif %}>Send</button><button type="button" id="stopBtn" class="btn-danger" style="display:none;">Stop</button></form>
             </div>
           </div>
-
           <script>
-            const chatBox = document.getElementById('chatBox');
-            const chatForm = document.getElementById('chatForm');
-            const chatInput = document.getElementById('chatInput');
-            const modelSelect = document.getElementById('modelSelect');
-            const sysPromptInput = document.getElementById('systemPrompt');
-            const effortInput = document.getElementById('thinkEffort');
-            const tempInput = document.getElementById('tempInput');
-            const maxTokensInput = document.getElementById('maxTokensInput');
-            const sendBtn = document.getElementById('sendBtn');
-            const stopBtn = document.getElementById('stopBtn');
-            let history = [];
-            let abortController = null;
-
-            function clearChat() {
-              history = [];
-              chatBox.innerHTML = '<div class="empty" id="emptyChat">Start a conversation.</div>';
-            }
-
-            function bubble(role, content) {
-              document.getElementById('emptyChat')?.remove();
-              const wrap = document.createElement('div');
-              wrap.style.cssText = 'margin-bottom:1.25rem;padding-bottom:1.25rem;border-bottom:1px solid var(--border);';
-              const roleEl = document.createElement('div');
-              roleEl.style.cssText = 'font-size:0.75rem;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:' +
-                (role === 'user' ? 'var(--primary-hover)' : 'var(--success)') + ';margin-bottom:0.4rem;';
-              roleEl.textContent = role === 'user' ? 'You' : 'Assistant';
-              const body = document.createElement('div');
-              body.className = 'markdown-body';
-              body.innerHTML = content;
-              wrap.appendChild(roleEl);
-              wrap.appendChild(body);
-              chatBox.appendChild(wrap);
-              chatBox.scrollTop = chatBox.scrollHeight;
-              return body;
-            }
-
-            function renderAssistant(el, raw) {
-              let thinking = '';
-              let clean = raw.replace(/<think>([\s\S]*?)<\/think>/g, (_, p) => {
-                thinking += `<details style="margin-bottom:0.6rem;font-size:0.9em;color:var(--text-muted);"><summary style="cursor:pointer;">💭 Thinking</summary><div style="padding-left:1rem;border-left:2px solid var(--border-light);margin-top:0.5rem;">${marked.parse(p.trim())}</div></details>`;
-                return '';
-              });
-              const openMatch = clean.match(/<think>([\s\S]*)$/);
-              if (openMatch) {
-                thinking += `<details open style="margin-bottom:0.6rem;font-size:0.9em;color:var(--text-muted);"><summary style="cursor:pointer;">💭 Thinking…</summary><div style="padding-left:1rem;border-left:2px solid var(--border-light);margin-top:0.5rem;">${marked.parse(openMatch[1].trim())}</div></details>`;
-                clean = clean.replace(openMatch[0], '');
-              }
-              el.innerHTML = thinking + marked.parse(clean || '');
-            }
-
+            const chatBox = document.getElementById('chatBox'); const chatForm = document.getElementById('chatForm'); const chatInput = document.getElementById('chatInput'); const modelSelect = document.getElementById('modelSelect'); const sysPromptInput = document.getElementById('systemPrompt'); const effortInput = document.getElementById('thinkEffort'); const tempInput = document.getElementById('tempInput'); const maxTokensInput = document.getElementById('maxTokensInput'); const sendBtn = document.getElementById('sendBtn'); const stopBtn = document.getElementById('stopBtn');
+            let history = []; let abortController = null;
+            function clearChat() { history = []; chatBox.innerHTML = '<div class="empty" id="emptyChat">Start a conversation.</div>'; }
+            function bubble(role, content) { document.getElementById('emptyChat')?.remove(); const wrap = document.createElement('div'); wrap.style.cssText = 'margin-bottom:1.25rem;padding-bottom:1.25rem;border-bottom:1px solid var(--border);'; const roleEl = document.createElement('div'); roleEl.style.cssText = 'font-size:0.75rem;font-weight:600;text-transform:uppercase;letter-spacing:0.05em;color:' + (role === 'user' ? 'var(--primary-hover)' : 'var(--success)') + ';margin-bottom:0.4rem;'; roleEl.textContent = role === 'user' ? 'You' : 'Assistant'; const body = document.createElement('div'); body.className = 'markdown-body'; body.innerHTML = content; wrap.appendChild(roleEl); wrap.appendChild(body); chatBox.appendChild(wrap); chatBox.scrollTop = chatBox.scrollHeight; return body; }
+            function renderAssistant(el, raw) { let thinking = ''; let clean = raw.replace(/<think>([\s\S]*?)<\/think>/g, (_, p) => { thinking += `<details style="margin-bottom:0.6rem;font-size:0.9em;color:var(--text-muted);"><summary style="cursor:pointer;">💭 Thinking</summary><div style="padding-left:1rem;border-left:2px solid var(--border-light);margin-top:0.5rem;">${marked.parse(p.trim())}</div></details>`; return ''; }); const openMatch = clean.match(/<think>([\s\S]*)$/); if (openMatch) { thinking += `<details open style="margin-bottom:0.6rem;font-size:0.9em;color:var(--text-muted);"><summary style="cursor:pointer;">💭 Thinking…</summary><div style="padding-left:1rem;border-left:2px solid var(--border-light);margin-top:0.5rem;">${marked.parse(openMatch[1].trim())}</div></details>`; clean = clean.replace(openMatch[0], ''); } el.innerHTML = thinking + marked.parse(clean || ''); }
             stopBtn.addEventListener('click', () => abortController?.abort());
-
-            chatForm.addEventListener('submit', async (e) => {
-              e.preventDefault();
-              const text = chatInput.value.trim();
-              if (!text) return;
-              chatInput.value = '';
-              bubble('user', text);
-              history.push({ role: 'user', content: text });
-
-              const aiEl = bubble('assistant', '<span class="muted">…</span>');
-              let sys = sysPromptInput.value.trim();
-              const effort = effortInput.value;
-              if (effort === 'none') sys = "Answer directly and concisely. Do not output any internal thinking process. " + sys;
-              if (effort === 'high') sys = "Think deeply. Wrap internal reasoning in <think>…</think>. " + sys;
-              const messages = sys ? [{ role: 'system', content: sys }, ...history] : history;
-
-              abortController = new AbortController();
-              sendBtn.disabled = true;
-              stopBtn.style.display = 'inline-flex';
-
-              let aiText = '';
-              try {
-                const res = await fetch('/v1/chat/completions', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    model: modelSelect.value,
-                    messages,
-                    stream: true,
-                    temperature: parseFloat(tempInput.value) || 0.7,
-                    max_tokens: parseInt(maxTokensInput.value) || 1024,
-                  }),
-                  signal: abortController.signal,
-                });
-                if (!res.ok) {
-                  let d = `HTTP ${res.status}`; try { d = (await res.json()).error || d; } catch {}
-                  throw new Error(d);
-                }
-                const reader = res.body.getReader();
-                const dec = new TextDecoder();
-                let buf = '';
-                while (true) {
-                  const { done, value } = await reader.read();
-                  if (done) break;
-                  buf += dec.decode(value, { stream: true });
-                  const lines = buf.split('\n');
-                  buf = lines.pop();
-                  for (const line of lines) {
-                    if (!line.startsWith('data: ')) continue;
-                    const payload = line.slice(6);
-                    if (payload === '[DONE]') continue;
-                    try {
-                      const j = JSON.parse(payload);
-                      const delta = j.choices?.[0]?.delta;
-                      if (delta?.content) {
-                        aiText += delta.content;
-                        renderAssistant(aiEl, aiText);
-                        chatBox.scrollTop = chatBox.scrollHeight;
-                      }
-                    } catch {}
-                  }
-                }
-                history.push({ role: 'assistant', content: aiText });
-                if (!aiText) aiEl.innerHTML = '<span class="muted">(empty response)</span>';
-              } catch (err) {
-                if (err.name === 'AbortError') {
-                  aiEl.innerHTML += '<div class="muted" style="font-size:0.8rem;margin-top:0.5rem;">⏹ Stopped</div>';
-                } else {
-                  aiEl.innerHTML = `<div class="error">Error: ${err.message}</div>`;
-                }
-              } finally {
-                sendBtn.disabled = false;
-                stopBtn.style.display = 'none';
-                abortController = null;
-              }
-            });
+            chatForm.addEventListener('submit', async (e) => { e.preventDefault(); const text = chatInput.value.trim(); if (!text) return; chatInput.value = ''; bubble('user', text); history.push({ role: 'user', content: text }); const aiEl = bubble('assistant', '<span class="muted">…</span>'); let sys = sysPromptInput.value.trim(); const effort = effortInput.value; if (effort === 'none') sys = "Answer directly and concisely. Do not output any internal thinking process. " + sys; if (effort === 'high') sys = "Think deeply. Wrap internal reasoning in <think>…</think>. " + sys; const messages = sys ? [{ role: 'system', content: sys }, ...history] : history; abortController = new AbortController(); sendBtn.disabled = true; stopBtn.style.display = 'inline-flex'; let aiText = ''; try { const res = await fetch('/v1/chat/completions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: modelSelect.value, messages, stream: true, temperature: parseFloat(tempInput.value) || 0.7, max_tokens: parseInt(maxTokensInput.value) || 1024 }), signal: abortController.signal }); if (!res.ok) { let d = `HTTP ${res.status}`; try { d = (await res.json()).error || d; } catch {} throw new Error(d); } const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = ''; while (true) { const { done, value } = await reader.read(); if (done) break; buf += dec.decode(value, { stream: true }); const lines = buf.split('\n'); buf = lines.pop(); for (const line of lines) { if (!line.startsWith('data: ')) continue; const payload = line.slice(6); if (payload === '[DONE]') continue; try { const j = JSON.parse(payload); const delta = j.choices?.[0]?.delta; if (delta?.content) { aiText += delta.content; renderAssistant(aiEl, aiText); chatBox.scrollTop = chatBox.scrollHeight; } } catch {} } } history.push({ role: 'assistant', content: aiText }); if (!aiText) aiEl.innerHTML = '<span class="muted">(empty response)</span>'; } catch (err) { if (err.name === 'AbortError') { aiEl.innerHTML += '<div class="muted" style="font-size:0.8rem;margin-top:0.5rem;">⏹ Stopped</div>'; } else { aiEl.innerHTML = `<div class="error">Error: ${err.message}</div>`; } } finally { sendBtn.disabled = false; stopBtn.style.display = 'none'; abortController = null; } });
           </script>
           {% endblock %}
           HTMLEOF
 
-          # ============== keys.html ==============
           cat > proxy/templates/keys.html << 'HTMLEOF'
           {% extends "base.html" %}
           {% block body %}
           <div class="container">
-            <div class="header">
-              <div class="logo">Ultimate AI Suite</div>
-              <div class="nav">
-                <a href="/" class="nav-link">Dashboard</a>
-                <a href="/playground" class="nav-link">Playground</a>
-                <a href="/keys" class="nav-link active">API Keys</a>
-                <a href="/store" class="nav-link">Store</a>
-                <span class="muted" style="margin-left:0.5rem;">{{ user }}</span>
-                <a href="/logout" class="btn-ghost">Logout</a>
-              </div>
-            </div>
-
-            <div class="card">
-              <h2>Create API Key</h2>
-              <form id="createKeyForm">
-                <div class="row" style="margin-bottom:1rem;">
-                  <div style="flex:2;"><label>Name</label>
-                    <input type="text" id="keyName" placeholder="e.g. Production App" required maxlength="80" style="margin:0;">
-                  </div>
-                  <div style="flex:1;"><label>Expires (days)</label>
-                    <input type="number" id="keyExpiry" value="0" min="0" style="margin:0;">
-                  </div>
-                  <div style="flex:1;"><label>Max requests</label>
-                    <input type="number" id="keyReqLimit" value="0" min="0" style="margin:0;">
-                  </div>
-                  <div style="flex:1;"><label>Max tokens</label>
-                    <input type="number" id="keyTokLimit" value="0" min="0" style="margin:0;">
-                  </div>
-                </div>
-                <button type="submit">Generate Key</button>
-                <p class="muted" style="margin-top:0.75rem;font-size:0.8rem;">0 = unlimited for that field.</p>
-              </form>
-              <div id="newKeyDisplay" style="display:none;margin-top:1.25rem;" class="success-box">
-                <div style="font-weight:600;margin-bottom:0.5rem;">✓ Key created — copy it now (you won't see it again in full):</div>
-                <div class="input-group" style="margin-bottom:0;">
-                  <input type="text" id="generatedKey" readonly style="font-family:'JetBrains Mono',monospace;margin:0;">
-                  <button class="btn-secondary" onclick="copyText(document.getElementById('generatedKey').value, this)">Copy</button>
-                </div>
-              </div>
-            </div>
-
-            <div class="card">
-              <h2>Existing Keys</h2>
-              {% if keys %}
-              <table>
-                <thead>
-                  <tr>
-                    <th>Name</th><th>Key</th><th>Usage</th><th>Expires</th><th>Status</th><th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {% for k in keys %}
-                  <tr>
-                    <td style="font-weight:500;">{{ k.name }}</td>
-                    <td style="font-family:'JetBrains Mono',monospace;font-size:0.78rem;color:var(--text-muted);">{{ k.masked }}</td>
-                    <td>
-                      <div style="font-size:0.8rem;">{{ k.requests_used }}/{{ '∞' if k.max_requests == 0 else k.max_requests }} req</div>
-                      <div style="font-size:0.8rem;">{{ k.tokens_used }}/{{ '∞' if k.max_tokens == 0 else k.max_tokens }} tok</div>
-                    </td>
-                    <td class="muted" style="font-size:0.8rem;">{{ k.expires_str }}</td>
-                    <td>
-                      {% if k.expired %}<span class="badge error">Expired</span>
-                      {% elif k.active %}<span class="badge success">Active</span>
-                      {% else %}<span class="badge error">Revoked</span>{% endif %}
-                    </td>
-                    <td>
-                      <div class="row" style="gap:0.35rem;flex-wrap:nowrap;">
-                        <button class="btn-ghost" style="padding:0.3rem 0.6rem;font-size:0.75rem;" onclick="toggleKey('{{ k.id }}')">
-                          {{ 'Disable' if k.active else 'Enable' }}
-                        </button>
-                        <button class="btn-danger" style="padding:0.3rem 0.6rem;font-size:0.75rem;" onclick="deleteKey('{{ k.id }}', '{{ k.name }}')">
-                          Delete
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                  {% endfor %}
-                </tbody>
-              </table>
-              {% else %}
-              <div class="empty">No API keys yet.</div>
-              {% endif %}
-            </div>
+            <div class="header"><div class="logo">Ultimate AI Suite</div><div class="nav"><a href="/" class="nav-link">Dashboard</a><a href="/playground" class="nav-link">Playground</a><a href="/keys" class="nav-link active">API Keys</a><a href="/store" class="nav-link">Store</a><span class="muted" style="margin-left:0.5rem;">{{ user }}</span><a href="/logout" class="btn-ghost">Logout</a></div></div>
+            <div class="card"><h2>Create API Key</h2><form id="createKeyForm"><div class="row" style="margin-bottom:1rem;"><div style="flex:2;"><label>Name</label><input type="text" id="keyName" placeholder="e.g. Production App" required maxlength="80" style="margin:0;"></div><div style="flex:1;"><label>Expires (days)</label><input type="number" id="keyExpiry" value="0" min="0" style="margin:0;"></div><div style="flex:1;"><label>Max requests</label><input type="number" id="keyReqLimit" value="0" min="0" style="margin:0;"></div><div style="flex:1;"><label>Max tokens</label><input type="number" id="keyTokLimit" value="0" min="0" style="margin:0;"></div></div><button type="submit">Generate Key</button><p class="muted" style="margin-top:0.75rem;font-size:0.8rem;">0 = unlimited for that field.</p></form><div id="newKeyDisplay" style="display:none;margin-top:1.25rem;" class="success-box"><div style="font-weight:600;margin-bottom:0.5rem;">✓ Key created — copy it now (you won't see it again in full):</div><div class="input-group" style="margin-bottom:0;"><input type="text" id="generatedKey" readonly style="font-family:'JetBrains Mono',monospace;margin:0;"><button class="btn-secondary" onclick="copyText(document.getElementById('generatedKey').value, this)">Copy</button></div></div></div>
+            <div class="card"><h2>Existing Keys</h2>{% if keys %}<table><thead><tr><th>Name</th><th>Key</th><th>Usage</th><th>Expires</th><th>Status</th><th></th></tr></thead><tbody>{% for k in keys %}<tr><td style="font-weight:500;">{{ k.name }}</td><td style="font-family:'JetBrains Mono',monospace;font-size:0.78rem;color:var(--text-muted);">{{ k.masked }}</td><td><div style="font-size:0.8rem;">{{ k.requests_used }}/{{ '∞' if k.max_requests == 0 else k.max_requests }} req</div><div style="font-size:0.8rem;">{{ k.tokens_used }}/{{ '∞' if k.max_tokens == 0 else k.max_tokens }} tok</div></td><td class="muted" style="font-size:0.8rem;">{{ k.expires_str }}</td><td>{% if k.expired %}<span class="badge error">Expired</span>{% elif k.active %}<span class="badge success">Active</span>{% else %}<span class="badge error">Revoked</span>{% endif %}</td><td><div class="row" style="gap:0.35rem;flex-wrap:nowrap;"><button class="btn-ghost" style="padding:0.3rem 0.6rem;font-size:0.75rem;" onclick="toggleKey('{{ k.id }}')">{{ 'Disable' if k.active else 'Enable' }}</button><button class="btn-danger" style="padding:0.3rem 0.6rem;font-size:0.75rem;" onclick="deleteKey('{{ k.id }}', '{{ k.name }}')">Delete</button></div></td></tr>{% endfor %}</tbody></table>{% else %}<div class="empty">No API keys yet.</div>{% endif %}</div>
           </div>
-
           <script>
-            document.getElementById('createKeyForm').addEventListener('submit', async (e) => {
-              e.preventDefault();
-              try {
-                const data = await api('/api/keys', {
-                  method: 'POST',
-                  body: JSON.stringify({
-                    name: document.getElementById('keyName').value,
-                    expires_days: document.getElementById('keyExpiry').value,
-                    max_req: document.getElementById('keyReqLimit').value,
-                    max_tok: document.getElementById('keyTokLimit').value,
-                  }),
-                });
-                document.getElementById('newKeyDisplay').style.display = 'block';
-                document.getElementById('generatedKey').value = data.key;
-                document.getElementById('createKeyForm').reset();
-                toast('Key created — copy it now!', 'success', 8000);
-              } catch (err) {
-                toast('Failed: ' + err.message, 'error');
-              }
-            });
-
-            async function toggleKey(id) {
-              try {
-                await api(`/api/keys/${id}/toggle`, { method: 'PUT' });
-                toast('Key updated', 'success');
-                setTimeout(() => location.reload(), 400);
-              } catch (err) { toast(err.message, 'error'); }
-            }
-
-            async function deleteKey(id, name) {
-              if (!await confirmModal('Delete Key', `Delete "${name}"? This cannot be undone.`)) return;
-              try {
-                await api(`/api/keys/${id}`, { method: 'DELETE' });
-                toast('Key deleted', 'success');
-                setTimeout(() => location.reload(), 400);
-              } catch (err) { toast(err.message, 'error'); }
-            }
+            document.getElementById('createKeyForm').addEventListener('submit', async (e) => { e.preventDefault(); try { const data = await api('/api/keys', { method: 'POST', body: JSON.stringify({ name: document.getElementById('keyName').value, expires_days: document.getElementById('keyExpiry').value, max_req: document.getElementById('keyReqLimit').value, max_tok: document.getElementById('keyTokLimit').value }) }); document.getElementById('newKeyDisplay').style.display = 'block'; document.getElementById('generatedKey').value = data.key; document.getElementById('createKeyForm').reset(); toast('Key created — copy it now!', 'success', 8000); } catch (err) { toast('Failed: ' + err.message, 'error'); } });
+            async function toggleKey(id) { try { await api(`/api/keys/${id}/toggle`, { method: 'PUT' }); toast('Key updated', 'success'); setTimeout(() => location.reload(), 400); } catch (err) { toast(err.message, 'error'); } }
+            async function deleteKey(id, name) { if (!await confirmModal('Delete Key', `Delete "${name}"? This cannot be undone.`)) return; try { await api(`/api/keys/${id}`, { method: 'DELETE' }); toast('Key deleted', 'success'); setTimeout(() => location.reload(), 400); } catch (err) { toast(err.message, 'error'); } }
           </script>
           {% endblock %}
           HTMLEOF
 
-          # ============== store.html ==============
           cat > proxy/templates/store.html << 'HTMLEOF'
           {% extends "base.html" %}
           {% block body %}
           <div class="container">
-            <div class="header">
-              <div class="logo">Ultimate AI Suite</div>
-              <div class="nav">
-                <a href="/" class="nav-link">Dashboard</a>
-                <a href="/playground" class="nav-link">Playground</a>
-                <a href="/keys" class="nav-link">API Keys</a>
-                <a href="/store" class="nav-link active">Store</a>
-                <span class="muted" style="margin-left:0.5rem;">{{ user }}</span>
-                <a href="/logout" class="btn-ghost">Logout</a>
-              </div>
-            </div>
-
-            <div class="card">
-              <h2>Browse Hugging Face Models</h2>
-              <div class="row" style="margin-bottom:0.75rem;">
-                <input type="text" id="searchInput" placeholder="Search models (e.g. llama, qwen, mistral)…" style="flex:1;margin:0;">
-                <button id="searchBtn">Search</button>
-              </div>
-              <label style="display:flex;align-items:center;gap:0.5rem;text-transform:none;font-size:0.85rem;color:var(--text-muted);">
-                <input type="checkbox" id="showBigModels" style="width:auto;margin:0;"> Show big (multi-shard) models — for AirLLM
-              </label>
-            </div>
-
-            <div id="resultsContainer" class="card" style="display:none;">
-              <h2 id="resultsTitle">Results</h2>
-              <div id="resultsList"></div>
-            </div>
+            <div class="header"><div class="logo">Ultimate AI Suite</div><div class="nav"><a href="/" class="nav-link">Dashboard</a><a href="/playground" class="nav-link">Playground</a><a href="/keys" class="nav-link">API Keys</a><a href="/store" class="nav-link active">Store</a><span class="muted" style="margin-left:0.5rem;">{{ user }}</span><a href="/logout" class="btn-ghost">Logout</a></div></div>
+            <div class="card"><h2>Browse Hugging Face Models</h2><div class="row" style="margin-bottom:0.75rem;"><input type="text" id="searchInput" placeholder="Search models (e.g. llama, qwen, mistral)…" style="flex:1;margin:0;"><button id="searchBtn">Search</button></div><label style="display:flex;align-items:center;gap:0.5rem;text-transform:none;font-size:0.85rem;color:var(--text-muted);"><input type="checkbox" id="showBigModels" style="width:auto;margin:0;"> Search PyTorch models (for AirLLM)</label></div>
+            <div id="resultsContainer" class="card" style="display:none;"><h2 id="resultsTitle">Results</h2><div id="resultsList"></div></div>
           </div>
-
           <script>
-            const input = document.getElementById('searchInput');
-            const bigToggle = document.getElementById('showBigModels');
-
-            async function searchModels() {
-              const q = input.value;
-              const big = bigToggle.checked;
-              showLoading('Searching Hugging Face…');
-              try {
-                const url = big ? `/api/store/search-big?q=${encodeURIComponent(q)}` : `/api/store/search?q=${encodeURIComponent(q)}`;
-                const models = await api(url);
-                hideLoading();
-                document.getElementById('resultsTitle').textContent = big ? 'Big Models' : 'GGUF Models';
-                const list = document.getElementById('resultsList');
-                if (!models.length) { list.innerHTML = '<div class="empty">No models found.</div>'; }
-                else {
-                  list.innerHTML = models.map(m => {
-                    const sid = m.id.replace(/[^a-zA-Z0-9]/g, '_');
-                    return `
-                      <div class="row" style="border-bottom:1px solid var(--border);padding:0.9rem 0;align-items:center;">
-                        <div style="flex:1;">
-                          <div style="font-weight:600;">${m.id}
-                            ${m.is_vision ? '<span class="badge primary">Vision</span>' : ''}
-                            ${big ? '<span class="badge warning">Big</span>' : ''}
-                          </div>
-                          <div class="muted" style="font-size:0.8rem;">${(m.downloads || 0).toLocaleString()} downloads</div>
-                        </div>
-                        <div id="actions_${sid}">
-                          ${big
-                            ? `<button class="btn-secondary" onclick="loadAirLLM('${m.id}')">Load via AirLLM</button>`
-                            : `<button class="btn-secondary" onclick="fetchFiles('${m.id}', this)">Get GGUF Files</button>`}
-                        </div>
-                      </div>
-                    `;
-                  }).join('');
-                }
-                document.getElementById('resultsContainer').style.display = 'block';
-              } catch (err) {
-                hideLoading();
-                toast('Search failed: ' + err.message, 'error');
-              }
-            }
-
-            document.getElementById('searchBtn').addEventListener('click', searchModels);
-            input.addEventListener('keypress', e => { if (e.key === 'Enter') searchModels(); });
-            bigToggle.addEventListener('change', searchModels);
-            window.addEventListener('load', searchModels);
-
-            async function fetchFiles(repoId, btn) {
-              btn.disabled = true;
-              btn.textContent = 'Fetching…';
-              try {
-                const data = await api(`/api/store/files?repo_id=${encodeURIComponent(repoId)}`);
-                if (!data.files.length) { btn.textContent = 'No GGUF files'; return; }
-                const sid = 'select_' + repoId.replace(/[^a-zA-Z0-9]/g, '_');
-                btn.parentElement.innerHTML = `
-                  <div class="row" style="flex-wrap:nowrap;">
-                    <select id="${sid}" style="margin:0;font-size:0.82rem;padding:0.4rem 0.5rem;">${data.files.map(f => `<option value="${f}">${f}</option>`).join('')}</select>
-                    <button onclick="downloadSelected('${repoId}', '${sid}', this)">Download</button>
-                  </div>
-                `;
-              } catch (err) {
-                toast('Failed: ' + err.message, 'error');
-                btn.disabled = false;
-                btn.textContent = 'Get GGUF Files';
-              }
-            }
-
-            async function downloadSelected(repoId, selectId, btn) {
-              const filename = document.getElementById(selectId).value;
-              if (!await confirmModal('Download Model', `Download "${filename}"? This may take several minutes.`, false)) return;
-              showLoading('Downloading ' + filename + '…');
-              try {
-                await api('/api/download-model', {
-                  method: 'POST',
-                  body: JSON.stringify({ repo_id: repoId, filename }),
-                });
-                toast('Download complete', 'success');
-                location.href = '/';
-              } catch (err) {
-                hideLoading();
-                toast('Download failed: ' + err.message, 'error', 8000);
-              }
-            }
-
-            async function loadAirLLM(repoId) {
-              if (!await confirmModal('Load AirLLM Model', `Load "${repoId}" via AirLLM? This can take a very long time.`, false)) return;
-              showLoading('Loading ' + repoId + '…');
-              try {
-                await api('/api/load-model', {
-                  method: 'POST',
-                  body: JSON.stringify({ model_name: repoId, runtime: 'airllm' }),
-                });
-                toast('Model loaded', 'success');
-                setTimeout(() => location.href = '/', 800);
-              } catch (err) {
-                hideLoading();
-                toast('Load failed: ' + err.message, 'error', 8000);
-              }
-            }
+            const input = document.getElementById('searchInput'); const bigToggle = document.getElementById('showBigModels');
+            async function searchModels() { const q = input.value; const big = bigToggle.checked; showLoading('Searching Hugging Face…'); try { const url = big ? `/api/store/search-big?q=${encodeURIComponent(q)}` : `/api/store/search?q=${encodeURIComponent(q)}`; const models = await api(url); hideLoading(); document.getElementById('resultsTitle').textContent = big ? 'PyTorch Models (AirLLM)' : 'GGUF Models'; const list = document.getElementById('resultsList'); if (!models.length) { list.innerHTML = '<div class="empty">No models found.</div>'; } else { list.innerHTML = models.map(m => { const sid = m.id.replace(/[^a-zA-Z0-9]/g, '_'); return `<div class="row" style="border-bottom:1px solid var(--border);padding:0.9rem 0;align-items:center;"><div style="flex:1;"><div style="font-weight:600;">${m.id} ${m.is_vision ? '<span class="badge primary">Vision</span>' : ''} ${big ? '<span class="badge warning">Big</span>' : ''}</div><div class="muted" style="font-size:0.8rem;">${(m.downloads || 0).toLocaleString()} downloads</div></div><div id="actions_${sid}">${big ? `<button class="btn-secondary" onclick="loadAirLLM('${m.id}')">Load via AirLLM</button>` : `<button class="btn-secondary" onclick="fetchFiles('${m.id}', this)">Get GGUF Files</button>`}</div></div>`; }).join(''); } document.getElementById('resultsContainer').style.display = 'block'; } catch (err) { hideLoading(); toast('Search failed: ' + err.message, 'error'); } }
+            document.getElementById('searchBtn').addEventListener('click', searchModels); input.addEventListener('keypress', e => { if (e.key === 'Enter') searchModels(); }); bigToggle.addEventListener('change', searchModels); window.addEventListener('load', searchModels);
+            async function fetchFiles(repoId, btn) { btn.disabled = true; btn.textContent = 'Fetching…'; try { const data = await api(`/api/store/files?repo_id=${encodeURIComponent(repoId)}`); if (!data.files.length) { btn.textContent = 'No GGUF files'; return; } const sid = 'select_' + repoId.replace(/[^a-zA-Z0-9]/g, '_'); btn.parentElement.innerHTML = `<div class="row" style="flex-wrap:nowrap;"><select id="${sid}" style="margin:0;font-size:0.82rem;padding:0.4rem 0.5rem;">${data.files.map(f => `<option value="${f}">${f}</option>`).join('')}</select><button onclick="downloadSelected('${repoId}', '${sid}', this)">Download</button></div>`; } catch (err) { toast('Failed: ' + err.message, 'error'); btn.disabled = false; btn.textContent = 'Get GGUF Files'; } }
+            async function downloadSelected(repoId, selectId, btn) { const filename = document.getElementById(selectId).value; if (!await confirmModal('Download Model', `Download "${filename}"? This may take several minutes.`, false)) return; showLoading('Downloading ' + filename + '…'); try { await api('/api/download-model', { method: 'POST', body: JSON.stringify({ repo_id: repoId, filename }) }); toast('Download complete', 'success'); location.href = '/'; } catch (err) { hideLoading(); toast('Download failed: ' + err.message, 'error', 8000); } }
+            async function loadAirLLM(repoId) { if (!await confirmModal('Load AirLLM Model', `Load "${repoId}" via AirLLM? This can take a very long time.`, false)) return; showLoading('Loading ' + repoId + '…'); try { await api('/api/load-model', { method: 'POST', body: JSON.stringify({ model_name: repoId, runtime: 'airllm' }) }); toast('Model loaded', 'success'); setTimeout(() => location.href = '/', 800); } catch (err) { hideLoading(); toast('Load failed: ' + err.message, 'error', 8000); } }
           </script>
           {% endblock %}
           HTMLEOF
@@ -1784,7 +869,6 @@ jobs:
           nohup ./run.sh > run.log 2>&1 &
           echo $! > supervisor.pid
 
-          # Wait for the health endpoint
           for i in $(seq 1 90); do
             if curl -sf http://127.0.0.1:8000/health > /dev/null 2>&1; then
               echo "✅ Proxy up after ${i}s"
@@ -1792,7 +876,6 @@ jobs:
               echo ""
               exit 0
             fi
-            # If supervisor died, bail early with logs
             if ! kill -0 $(cat supervisor.pid) 2>/dev/null; then
               echo "❌ Supervisor died"
               echo "--- proxy.log ---"; tail -n 100 proxy.log
@@ -1804,100 +887,45 @@ jobs:
           echo "❌ Timed out waiting for proxy"
           echo "--- proxy.log ---"; tail -n 100 proxy.log
           exit 1
+
       - name: Expose via Tunnel (Cloudflare → Pinggy → LocalTunnel)
         run: |
           set +e
-
-          # ---- Helper: print the public URL clearly in the logs ----
-          print_url() {
-            echo ""
-            echo "============================================================"
-            echo "  🌐  PUBLIC URL: $1"
-            echo "============================================================"
-            echo ""
-          }
-
-          # ============================================================
-          # 1) Cloudflare quick tunnel — with retry/backoff for 429
-          # ============================================================
+          print_url() { echo ""; echo "============================================================"; echo "  🌐  PUBLIC URL: $1"; echo "============================================================"; echo ""; }
+          
           echo "→ Trying Cloudflare quick tunnel (with retries)…"
           for attempt in 1 2 3; do
             LOG=$(mktemp)
             cloudflared tunnel --url http://127.0.0.1:8000 --no-autoupdate > "$LOG" 2>&1 &
             CF_PID=$!
-
-            # Wait up to 25s for a URL to appear in the log
             for i in $(seq 1 25); do
               URL=$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$LOG" | head -n1)
-              if [ -n "$URL" ]; then
-                print_url "$URL"
-                echo "✅ Cloudflare tunnel established."
-                # Keep the tunnel process attached to the job; wait forever
-                wait $CF_PID
-                exit 0
-              fi
+              if [ -n "$URL" ]; then print_url "$URL"; echo "✅ Cloudflare tunnel established."; wait $CF_PID; exit 0; fi
               sleep 1
             done
-
-            # If we get here, the tunnel did not come up
             kill $CF_PID 2>/dev/null
             echo "⚠️  Cloudflare attempt $attempt failed:"
             tail -n 5 "$LOG" | sed 's/^/    /'
-            if [ "$attempt" -lt 3 ]; then
-              BACKOFF=$((attempt * 15))   # 15s, 30s
-              echo "   Retrying in ${BACKOFF}s…"
-              sleep "$BACKOFF"
-            fi
+            if [ "$attempt" -lt 3 ]; then BACKOFF=$((attempt * 15)); echo "   Retrying in ${BACKOFF}s…"; sleep "$BACKOFF"; fi
           done
-          echo "❌ Cloudflare quick tunnel unavailable after 3 attempts."
-
-          # ============================================================
-          # 2) Pinggy SSH tunnel — no account, no install
-          #    (free tier: 60-minute limit, random subdomain)
-          # ============================================================
-          echo ""
+          
           echo "→ Falling back to Pinggy SSH tunnel…"
-          ssh -o StrictHostKeyChecking=no \
-              -o UserKnownHostsFile=/dev/null \
-              -p 443 -R0:localhost:8000 \
-              free.pinggy.io -T > /tmp/pinggy.log 2>&1 &
+          ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -p 443 -R0:localhost:8000 free.pinggy.io -T > /tmp/pinggy.log 2>&1 &
           PG_PID=$!
-
-          # Pinggy prints the URL within a few seconds
           for i in $(seq 1 20); do
             PG_URL=$(grep -oE 'https?://[a-zA-Z0-9.-]+\.pinggy\.(link|io)' /tmp/pinggy.log | head -n1)
-            if [ -n "$PG_URL" ]; then
-              print_url "$PG_URL"
-              echo "✅ Pinggy tunnel established."
-              echo "   (Free tier tunnels expire after 60 minutes; the job will"
-              echo "    end automatically when the tunnel closes.)"
-              wait $PG_PID
-              exit 0
-            fi
+            if [ -n "$PG_URL" ]; then print_url "$PG_URL"; echo "✅ Pinggy tunnel established."; wait $PG_PID; exit 0; fi
             sleep 1
           done
           kill $PG_PID 2>/dev/null
-          echo "❌ Pinggy fallback failed. Log:"
-          tail -n 10 /tmp/pinggy.log | sed 's/^/    /'
-
-          # ============================================================
-          # 3) LocalTunnel — last-resort fallback
-          # ============================================================
-          echo ""
+          
           echo "→ Falling back to LocalTunnel…"
           npx --yes localtunnel --port 8000 > /tmp/lt.log 2>&1 &
           LT_PID=$!
-
           for i in $(seq 1 20); do
             LT_URL=$(grep -oE 'https://[a-zA-Z0-9.-]+\.loca\.lt' /tmp/lt.log | head -n1)
-            if [ -n "$LT_URL" ]; then
-              print_url "$LT_URL"
-              echo "✅ LocalTunnel established."
-              wait $LT_PID
-              exit 0
-            fi
+            if [ -n "$LT_URL" ]; then print_url "$LT_URL"; echo "✅ LocalTunnel established."; wait $LT_PID; exit 0; fi
             sleep 1
           done
           kill $LT_PID 2>/dev/null
-          echo "❌ All tunnel providers failed."
           exit 1
